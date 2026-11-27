@@ -1,0 +1,26 @@
+services:
+  mystdio-deck:
+    build: .
+    container_name: mystdio-deck
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - DATA_DIR=/app/data
+      - STATIC_DIR=/app/dist
+      - TZ=Asia/Shanghai
+      # 可选：若公网访问，建议设置编辑保护密码
+      # - ADMIN_PASSWORD=your-strong-password
+      # 可选：若希望切换为有道智云官方 API（不填则默认走网易有道免费翻译）
+      # - YOUDAO_APP_KEY=
+      # - YOUDAO_APP_SECRET=
+      # 让 gopsutil 读取宿主机真实指标
+      - HOST_PROC=/host/proc
+      - HOST_SYS=/host/sys
+      - HOST_ETC=/host/etc
+    volumes:
+      - ./data:/app/data
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /etc:/host/etc:ro
