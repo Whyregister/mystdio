@@ -2,12 +2,18 @@ import type {
   AppItem,
   LibraryIconItem,
   ServiceStatus,
+  SsqDraw,
   SystemSnapshot,
+  AfflatusDocument,
+  AfflatusList,
+  TodoDocument,
+  TodoOperation,
   TranslateResult,
 } from '../types'
+import { fetchFromLocalBrowser } from './localSiteFetch'
 
 const STORAGE_KEY = 'mystdio_deck_apps_v2'
-const ADMIN_PASS_KEY = 'mystdio_deck_admin_pass'
+const TODO_DEMO_KEY = 'mystdio_deck_synmensis_todo_v1'
 
 let backendOnline = false
 let authEnabled = false
@@ -176,18 +182,6 @@ const FALLBACK_ICON_SLUGS = [
   'kubernetes', 'linux', 'ubuntu', 'debian', 'homarr', 'homepage',
 ]
 
-export function getAdminPassword(): string {
-  return localStorage.getItem(ADMIN_PASS_KEY) || ''
-}
-
-export function setAdminPassword(pass: string): void {
-  if (pass) {
-    localStorage.setItem(ADMIN_PASS_KEY, pass)
-  } else {
-    localStorage.removeItem(ADMIN_PASS_KEY)
-  }
-}
-
 export function isBackendOnline(): boolean {
   return backendOnline
 }
@@ -196,35 +190,28 @@ export function isAuthEnabled(): boolean {
   return authEnabled
 }
 
-function authHeaders(extra?: Record<string, string>): HeadersInit {
-  const headers: Record<string, string> = { ...(extra || {}) }
-  const pass = getAdminPassword()
-  if (pass) {
-    headers['X-Admin-Password'] = pass
+export class ApiError extends Error {
+  constructor(readonly status: number, readonly data: { error?: string; code?: string; latest?: unknown } = {}) {
+    super(data.error || `HTTP ${status}`)
   }
-  return headers
 }
 
-async function fetchJson<T>(input: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(input, {
-    ...init,
-    headers: authHeaders(init?.headers as Record<string, string> | undefined),
-  })
-  if (!res.ok) {
-    let msg = `HTTP ${res.status}`
-    try {
-      const data = await res.json()
-      if (data?.error) msg = data.error
-    } catch {
-      // ignore
-    }
-    const err = new Error(msg) as Error & { status?: number }
-    err.status = res.status
-    throw err
+export async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  const response = await fetch(input, { ...init, credentials: 'same-origin' })
+  if (response.status === 401 && input.startsWith('/api/') && !input.startsWith('/api/auth/')) {
+    window.dispatchEvent(new Event('mystdio:device-required'))
   }
-  return res.json() as Promise<T>
+  return response
 }
 
+export async function fetchJson<T>(input: string, init?: RequestInit): Promise<T> {
+  const response = await apiFetch(input, init)
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    throw new ApiError(response.status, data ?? {})
+  }
+  return response.json() as Promise<T>
+}
 function loadDemoApps(): AppItem[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
@@ -247,7 +234,7 @@ export async function checkBackendHealth(): Promise<{ online: boolean; authEnabl
   try {
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), 1800)
-    const res = await fetch('/api/health', { signal: ctrl.signal })
+    const res = await apiFetch('/api/health', { signal: ctrl.signal })
     clearTimeout(timer)
     if (res.ok) {
       const data = await res.json()
@@ -418,6 +405,10 @@ function nextDemoSnapshot(): SystemSnapshot {
   }
 }
 
+export function getLatestSsqDraw(signal: AbortSignal): Promise<SsqDraw> {
+  return fetchJson<SsqDraw>('/api/lottery/ssq/latest', { signal })
+}
+
 export async function getSystemMetrics(): Promise<SystemSnapshot> {
   if (backendOnline) {
     return fetchJson<SystemSnapshot>('/api/monitor/system')
@@ -443,16 +434,36 @@ export async function getServiceStatuses(apps: AppItem[]): Promise<ServiceStatus
     }))
 }
 
-export async function fetchSiteIcon(url: string): Promise<{ iconType: 'local' | 'url'; iconValue: string; title?: string }> {
+interface SiteIconResult {
+  source: 'local' | 'server' | 'preview'
+  title?: string
+  iconType?: 'local' | 'url'
+  iconValue?: string
+  iconError?: string
+}
+
+export async function fetchSiteIcon(url: string): Promise<SiteIconResult> {
+  const local = await fetchFromLocalBrowser(url)
+  if (local) {
+    if (!local.icon) return { source: 'local', title: local.title }
+    try {
+      const icon = await uploadIconFile(local.icon)
+      return { source: 'local', title: local.title, ...icon }
+    } catch (error) {
+      const iconError = error instanceof Error ? error.message : '图标上传失败'
+      return { source: 'local', title: local.title, iconError }
+    }
+  }
   if (backendOnline) {
-    return fetchJson('/api/icons/fetch', {
+    const result = await fetchJson<Omit<SiteIconResult, 'source'>>('/api/icons/fetch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url }),
     })
+    return { ...result, source: 'server' }
   }
   // In local Vite dev mode, call Node server-side fetcher (no CORS, China-friendly)
-  const res = await fetch('/_dev/fetch-icon', {
+  const res = await apiFetch('/_dev/fetch-icon', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url }),
@@ -461,7 +472,7 @@ export async function fetchSiteIcon(url: string): Promise<{ iconType: 'local' | 
   if (!res.ok) {
     throw new Error(data?.error || '未能抓取到该网站图标')
   }
-  return data
+  return { ...data, source: 'preview' }
 }
 
 export async function searchLibraryIcons(query: string): Promise<LibraryIconItem[]> {
@@ -530,7 +541,7 @@ export async function translateText(
 
   // Local Vite dev server proxies Youdao free translate directly (with MyMemory fallback)
   try {
-    const devRes = await fetch('/_dev/translate', {
+    const devRes = await apiFetch('/_dev/translate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, from, to }),
@@ -548,7 +559,7 @@ export async function translateText(
   const mapLang = (l: string) => (l === 'zh' ? 'zh-CN' : l)
   const pair = `${mapLang(resolvedFrom)}|${mapLang(resolvedTo)}`
 
-  const res = await fetch(
+  const res = await apiFetch(
     `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(pair)}`,
   )
   const data = await res.json()
@@ -563,4 +574,174 @@ export async function translateText(
     }
   }
   throw new Error('翻译请求失败，请点击右侧跳转至有道翻译网页')
+}
+
+const DEFAULT_SYNMENSIS_TODO = `# 待办
+
+用任务列表记下待办，完成后勾选并移到「已完成」。
+
+## 近期
+
+- [ ] <!-- 近期事项 -->
+
+## 以后
+
+- [ ] <!-- 以后事项 -->
+
+## 已完成
+`
+
+export class TodoConflictError extends Error {
+  latest: TodoDocument
+  constructor(message: string, latest: TodoDocument) {
+    super(message)
+    this.latest = latest
+  }
+}
+
+export function listAfflatus(signal: AbortSignal): Promise<AfflatusList> {
+  return fetchJson('/api/afflatus', { cache: 'no-store', signal })
+}
+
+function afflatusFileURL(path: string): string {
+  return `/api/afflatus/file?path=${encodeURIComponent(path)}`
+}
+
+export function readAfflatus(path: string): Promise<AfflatusDocument> {
+  return fetchJson(afflatusFileURL(path), { cache: 'no-store' })
+}
+
+export function saveAfflatus(path: string, content: string, expectedSha?: string): Promise<AfflatusDocument> {
+  return fetchJson(afflatusFileURL(path), {
+    method: expectedSha ? 'PUT' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content, expectedSha }),
+  })
+}
+
+export async function deleteAfflatus(path: string, expectedSha: string): Promise<void> {
+  await fetchJson(afflatusFileURL(path), {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedSha }),
+  })
+}
+
+export async function getTodoDocument(ifNoneMatch?: string): Promise<TodoDocument | null> {
+  if (backendOnline) {
+    const headers: Record<string, string> = {}
+    if (ifNoneMatch) {
+      headers['If-None-Match'] = `"${ifNoneMatch}"`
+    }
+    const res = await apiFetch('/api/todo', {
+      cache: 'no-store',
+      headers: headers,
+    })
+    if (res.status === 304) return null
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try {
+        const data = await res.json()
+        if (data?.error) msg = data.error
+      } catch {
+        // ignore
+      }
+      throw new Error(msg)
+    }
+    return (await res.json()) as TodoDocument
+  }
+  const saved = localStorage.getItem(TODO_DEMO_KEY) || DEFAULT_SYNMENSIS_TODO
+  const sha = `demo-${saved.length}`
+  if (ifNoneMatch && ifNoneMatch === sha) return null
+  return {
+    content: saved,
+    sha,
+    mode: 'local',
+    path: 'TODO.md',
+    updatedAt: Date.now(),
+  }
+}
+
+export async function applyTodoOps(
+  expectedSha: string,
+  ops: TodoOperation[],
+): Promise<TodoDocument> {
+  if (backendOnline) {
+    const res = await apiFetch('/api/todo/ops', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedSha, ops }),
+    })
+    if (res.status === 409) {
+      const body = await res.json()
+      throw new TodoConflictError(
+        body?.error || 'TODO.md 已被其他端更新，请刷新后再试',
+        body.latest as TodoDocument,
+      )
+    }
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try {
+        const data = await res.json()
+        if (data?.error) msg = data.error
+      } catch {
+        // ignore
+      }
+      const err = new Error(msg) as Error & { status?: number }
+      err.status = res.status
+      throw err
+    }
+    return (await res.json()) as TodoDocument
+  }
+  // Demo mode fallback
+  const saved = localStorage.getItem(TODO_DEMO_KEY) || DEFAULT_SYNMENSIS_TODO
+  return {
+    content: saved,
+    sha: `demo-${Date.now()}`,
+    mode: 'local',
+    path: 'TODO.md',
+    updatedAt: Date.now(),
+  }
+}
+
+export async function saveTodoRaw(
+  content: string,
+  expectedSha: string,
+  message?: string,
+): Promise<TodoDocument> {
+  if (backendOnline) {
+    const res = await apiFetch('/api/todo', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content, expectedSha, message }),
+    })
+    if (res.status === 409) {
+      const body = await res.json()
+      throw new TodoConflictError(
+        body?.error || 'TODO.md 已被其他端更新，请刷新后再保存',
+        body.latest as TodoDocument,
+      )
+    }
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try {
+        const data = await res.json()
+        if (data?.error) msg = data.error
+      } catch {
+        // ignore
+      }
+      const err = new Error(msg) as Error & { status?: number }
+      err.status = res.status
+      throw err
+    }
+    return (await res.json()) as TodoDocument
+  }
+  localStorage.setItem(TODO_DEMO_KEY, content)
+  return {
+    content,
+    sha: `demo-${Date.now()}`,
+    mode: 'local',
+    path: 'TODO.md',
+    updatedAt: Date.now(),
+  }
 }

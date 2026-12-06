@@ -4,23 +4,51 @@ services:
     container_name: mystdio-deck
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      # Host-based reverse proxies can use localhost. Container proxies can use mystdio-deck:8080.
+      - "${DECK_PORT_BIND:-127.0.0.1}:8080:8080"
     environment:
-      - PORT=8080
-      - DATA_DIR=/app/data
-      - STATIC_DIR=/app/dist
-      - TZ=Asia/Shanghai
-      # 可选：若公网访问，建议设置编辑保护密码
-      # - ADMIN_PASSWORD=your-strong-password
-      # 可选：若希望切换为有道智云官方 API（不填则默认走网易有道免费翻译）
-      # - YOUDAO_APP_KEY=
-      # - YOUDAO_APP_SECRET=
-      # 让 gopsutil 读取宿主机真实指标
-      - HOST_PROC=/host/proc
-      - HOST_SYS=/host/sys
-      - HOST_ETC=/host/etc
+      PORT: "8080"
+      DATA_DIR: /app/data
+      STATIC_DIR: /app/dist
+      TZ: Asia/Shanghai
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL-https://entrobane.com}"
+
+      # Forgejo-only repository access. For local preview, explicitly set FORGEJO_BASE_URL=.
+      FORGEJO_BASE_URL: "${FORGEJO_BASE_URL-http://forgejo:3000}"
+      FORGEJO_REPO: "${FORGEJO_REPO:-entropy/synmensis}"
+      FORGEJO_BRANCH: "${FORGEJO_BRANCH:-main}"
+      FORGEJO_DECK_TOKEN: "${FORGEJO_DECK_TOKEN:-}"
+      FORGEJO_TOKEN: "${FORGEJO_TOKEN:-}" # Legacy token fallback
+      FORGEJO_TODO_PATH: "${FORGEJO_TODO_PATH:-TODO.md}"
+      FORGEJO_AUTHOR_NAME: "${FORGEJO_AUTHOR_NAME:-MyStdio Deck}"
+      FORGEJO_AUTHOR_EMAIL: "${FORGEJO_AUTHOR_EMAIL:-deck@mystdio.local}"
+
+      # Set a strong ADMIN_PASSWORD before first launch, or provide a pre-generated device key.
+      AUTH_REQUIRED: "${AUTH_REQUIRED-true}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      BOOTSTRAP_DEVICE_KEY: "${BOOTSTRAP_DEVICE_KEY:-}"
+      SESSION_SECRET: "${SESSION_SECRET:-}" # Empty generates and persists a random signing key in SQLite.
+      DEVICE_SESSION_DAYS: "${DEVICE_SESSION_DAYS:-30}"
+      GPT_API_KEY: "${GPT_API_KEY:-}" # Empty disables the GPT business endpoints.
+      GPT_ALLOW_DAILY: "${GPT_ALLOW_DAILY:-true}" # Initial policy only.
+      # Set to the actual proxy IP/CIDR in production. Empty or none disables forwarding trust.
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES-127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
+      YOUDAO_APP_KEY: "${YOUDAO_APP_KEY:-}"
+      YOUDAO_APP_SECRET: "${YOUDAO_APP_SECRET:-}"
+
+      # gopsutil reads host metrics via these read-only mounts.
+      HOST_PROC: /host/proc
+      HOST_SYS: /host/sys
+      HOST_ETC: /host/etc
     volumes:
       - ./data:/app/data
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
       - /etc:/host/etc:ro
+    networks:
+      - synmensis-net
+
+networks:
+  synmensis-net:
+    external: true

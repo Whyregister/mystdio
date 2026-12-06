@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -14,6 +15,7 @@ import (
 	"mystdio-deck/internal/db"
 	"mystdio-deck/internal/icons"
 	"mystdio-deck/internal/monitor"
+	"mystdio-deck/internal/synmensis"
 	"mystdio-deck/internal/translate"
 )
 
@@ -43,16 +45,26 @@ func main() {
 	collector.Start(ctx, 2*time.Second)
 
 	transSvc := translate.NewService()
-	srv := api.NewServer(store, collector, iconMgr, transSvc, staticDir, iconDir)
-
+	repo, err := synmensis.ConfiguredStore(dataDir)
+	if err != nil {
+		log.Fatalf("failed to configure Synmensis: %v", err)
+	}
+	if err := synmensis.ImportLegacyLocal(ctx, repo, store, dataDir); err != nil {
+		log.Fatal("failed to migrate local Deck documents")
+	}
+	srv := api.NewServer(store, collector, iconMgr, transSvc, staticDir, iconDir, nil, nil, repo)
+	if err := srv.InitError(); err != nil {
+		log.Fatal("failed to initialize Deck authentication or knowledge database")
+	}
+	srv.StartIndex(ctx)
 	httpServer := &http.Server{
-		Addr:              ":" + port,
+		Addr:              net.JoinHostPort(os.Getenv("DECK_BIND_HOST"), port),
 		Handler:           srv.Router(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	go func() {
-		log.Printf("MyStdio Deck listening on http://0.0.0.0:%s (data=%s)", port, dataDir)
+		log.Printf("MyStdio Deck listening on %s (data=%s)", httpServer.Addr, dataDir)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("server error: %v", err)
 		}

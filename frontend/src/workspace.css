@@ -1,0 +1,36 @@
+.workspace-page {
+  max-width: 1400px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 30px max(45px, 4%) 30px max(104px, 7%);
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  color: var(--text-primary);
+}
+
+.workspace-page .workspace-heading { justify-content: space-between; }
+.workspace-page h1 { font-size: clamp(1.6rem, 3vw, 2.35rem); }
+.workspace-page h2 { font-size: 1.02rem; }
+.workspace-page h3 { font-size: .98rem; }
+.workspace-page .muted, .workspace-page small { color: var(--text-secondary); }
+.deck-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.deck-row.spread { justify-content: space-between; }
+.deck-block { border: 1px solid #28364d; padding: 16px; border-radius: 13px; background: rgba(13, 21, 37, .77); min-width: 0; }
+.deck-badge { display: inline-flex; align-items: center; border-radius: 999px; background: #1f314c; padding: 3px 8px; font-size: .78rem; color: #c1d7ef; }
+.deck-notice { border: 1px solid #3a4d6a; background: #142337; padding: 10px 12px; border-radius: 9px; overflow-wrap: anywhere; }
+.deck-notice .deck-row { margin-top: 8px; }
+.workspace-page button { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #334662; padding: 6px 10px; border-radius: 8px; background: #111e31; }
+.workspace-page button:not(:disabled):hover { border-color: #6682aa; }
+.workspace-page button.primary, .workspace-page button[aria-pressed=true] { background: #233e65; border-color: #506e9b; }
+.workspace-page button:disabled { opacity: .5; cursor: not-allowed; }
+.workspace-page button.danger, .workspace-page .danger { color: #fda4af; }
+.workspace-page label:not(.deck-check) { display: grid; gap: 5px; font-size: .9rem; }
+.workspace-page input:not([type=checkbox]), .workspace-page textarea { color: inherit; background: #080f1e; border: 1px solid #354761; border-radius: 8px; padding: 8px 10px; width: 100%; min-width: 0; }
+.workspace-page .deck-check { display: inline-flex; gap: 6px; align-items: center; font-size: .9rem; }
+.workspace-page input[type=checkbox] { accent-color: #6999dc; }
+@media (max-width: 768px) {
+  .workspace-page { padding: 16px 12px calc(100px + env(safe-area-inset-bottom)); }
+  .workspace-page button { min-height: 36px; }
+  .deck-block { padding: 13px; }
+}

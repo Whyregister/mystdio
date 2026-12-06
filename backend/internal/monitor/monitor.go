@@ -2,11 +2,13 @@ package monitor
 
 import (
 	"context"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/shirou/gopsutil/v4/common"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/host"
@@ -171,7 +173,11 @@ func (c *Collector) collectOnce() {
 
 	snap.Disks, snap.DiskTotal, snap.DiskUsed, snap.DiskPercent = collectDisks()
 
-	if ioStats, err := gnet.IOCounters(false); err == nil && len(ioStats) > 0 {
+	netCtx := context.Background()
+	if hostNetProc := os.Getenv("HOST_NET_PROC"); hostNetProc != "" {
+		netCtx = context.WithValue(netCtx, common.EnvKey, common.EnvMap{common.HostProcEnvKey: hostNetProc})
+	}
+	if ioStats, err := gnet.IOCountersWithContext(netCtx, false); err == nil && len(ioStats) > 0 {
 		recv := ioStats[0].BytesRecv
 		sent := ioStats[0].BytesSent
 		snap.NetBytesRecv = recv

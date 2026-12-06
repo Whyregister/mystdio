@@ -1,8 +1,8 @@
 # Stage 1: Build Vue 3 frontend
 FROM node:22-alpine AS frontend-builder
 WORKDIR /src/frontend
-COPY frontend/package.json ./
-RUN npm install
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
@@ -10,9 +10,10 @@ RUN npm run build
 FROM golang:1.23-alpine AS backend-builder
 WORKDIR /src/backend
 ENV CGO_ENABLED=0
-COPY backend/go.mod ./
+COPY backend/go.mod backend/go.sum ./
+RUN go mod download
 COPY backend/ ./
-RUN go mod tidy && go build -ldflags="-s -w" -o /out/mystdio-deck .
+RUN go build -ldflags="-s -w" -o /out/mystdio-deck .
 
 # Stage 3: Minimal runtime image
 FROM alpine:3.20

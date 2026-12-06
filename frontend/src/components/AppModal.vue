@@ -82,6 +82,7 @@ const form = reactive({
 })
 
 const fetching = ref(false)
+let fetchVersion = 0
 const fetchMsg = ref('')
 const fetchError = ref(false)
 const libQuery = ref('')
@@ -114,6 +115,8 @@ function isImageIconValue(val: string): boolean {
 watch(
   () => [props.open, props.editingApp],
   async () => {
+    fetchVersion++
+    fetching.value = false
     const dialog = dialogRef.value
     if (!props.open) {
       if (dialog?.open) dialog.close()
@@ -171,31 +174,47 @@ async function loadLibrary(q: string) {
 }
 
 async function handleAutoFetch() {
-  if (!form.url.trim()) {
+  if (fetching.value) return
+  const url = form.url.trim()
+  if (!url) {
     setStatus('请先输入网站地址（如 bilibili.com 或 https://github.com）', true)
     return
   }
+  const version = ++fetchVersion
+  const originalIcon = { type: form.iconType, value: form.iconValue }
   fetching.value = true
   setStatus('正在抓取目标网站图标与标题…', false)
   try {
-    const res = await fetchSiteIcon(form.url.trim())
-    form.iconType = res.iconType
-    form.iconValue = res.iconValue
-    if (!form.title.trim()) {
-      const fromMeta = res.title ? res.title.split(/[|\-–—_]/)[0].trim().slice(0, 20) : ''
-      form.title = fromMeta || deriveTitleFromUrl(form.url.trim())
+    const res = await fetchSiteIcon(url)
+    if (version !== fetchVersion || url !== form.url.trim()) return
+    const hasIcon = Boolean(res.iconType && res.iconValue)
+    if (res.iconType && res.iconValue && form.iconType === originalIcon.type && form.iconValue === originalIcon.value) {
+      form.iconType = res.iconType
+      form.iconValue = res.iconValue
     }
-    setStatus('抓取成功！已在左侧更新图标预览', false)
-  } catch (err) {
     if (!form.title.trim()) {
-      form.title = deriveTitleFromUrl(form.url.trim())
+      const title = res.title?.trim() || ''
+      const fromMeta = res.source === 'local' ? title : title.split(/[|\-–—_]/)[0].trim().slice(0, 20)
+      form.title = fromMeta || deriveTitleFromUrl(url)
+    }
+    if (res.iconError) {
+      setStatus(`图标已在本地抓取，上传失败：${res.iconError}`, true)
+    } else if (hasIcon) {
+      setStatus(res.source === 'local' ? '已通过本机抓取图标' : '已抓取图标')
+    } else {
+      setStatus(res.title ? '已读取网站名称，未找到可用图标' : '未抓取到网站名称和图标', true)
+    }
+  } catch (err) {
+    if (version !== fetchVersion || url !== form.url.trim()) return
+    if (!form.title.trim()) {
+      form.title = deriveTitleFromUrl(url)
     }
     setStatus(
       err instanceof Error ? err.message : '未抓取到图标，可切换到“图标库搜索”或“首字 / Emoji”',
       true,
     )
   } finally {
-    fetching.value = false
+    if (version === fetchVersion) fetching.value = false
   }
 }
 
@@ -365,6 +384,7 @@ function handleSave() {
               <div class="url-input-wrap">
                 <input
                   id="app-url-input"
+                  data-mystdio-local-fetch
                   v-model="form.url"
                   type="url"
                   autofocus
@@ -374,6 +394,7 @@ function handleSave() {
                 <button
                   type="button"
                   class="fetch-btn"
+                  data-mystdio-local-fetch
                   :disabled="fetching"
                   @click="handleAutoFetch"
                 >
@@ -437,7 +458,7 @@ function handleSave() {
           <!-- Tab 1: Auto fetch -->
           <div v-if="tab === 'auto'" class="picker-pane">
             <p class="pane-desc">
-              输入网址后点击上方「自动抓图标」，服务端会依次解析高清 <code>apple-touch-icon</code>、网站 <code>favicon</code> 与兜底图标源，并自动缓存避免裂图。
+              已绑定本地抓取扩展时，点击「自动抓图标」会使用本机网络，并把图标上传到服务器。其他设备可继续使用服务端抓取。
             </p>
             <div class="url-input-wrap">
               <input

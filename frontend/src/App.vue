@@ -1,18 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Lock } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { jsonCall, type AuthState } from './api/synmensis'
 import type { AppItem, ServiceStatus, SystemSnapshot } from './types'
 import {
   checkBackendHealth,
   clearAppRecent,
   createApp,
   deleteApp,
-  getAdminPassword,
   getServiceStatuses,
   getSystemMetrics,
   listApps,
   recordAppOpen,
-  setAdminPassword,
   toggleAppPin,
   updateApp,
 } from './api/client'
@@ -20,31 +18,40 @@ import LeftDock from './components/LeftDock.vue'
 import PageDashboard from './components/PageDashboard.vue'
 import PageLaunchpad from './components/PageLaunchpad.vue'
 import AppModal from './components/AppModal.vue'
+import DeviceLoginGate from './components/DeviceLoginGate.vue'
+import PageSynmensis from './components/PageSynmensis.vue'
+import PageSettings from './components/PageSettings.vue'
 
-const currentPage = ref(0) // 0: Dashboard, 1: Launchpad
+const pages = [
+  { path: '/', title: '控制面板' },
+  { path: '/launchpad', title: '网页图标' },
+  { path: '/synmensis', title: '知识库' },
+  { path: '/settings', title: '设置' },
+]
+
+function pageFromLocation() {
+  const pathname = location.pathname.replace(/\/$/, '') || '/'
+  return Math.max(0, pages.findIndex((page) => page.path === pathname))
+}
+
+const currentPage = ref(pageFromLocation())
+const visited = ref(new Set([currentPage.value]))
+const auth = ref<AuthState | null>(null)
+const sessionReady = ref(false)
+const offline = ref(false)
+const loginNeeded = ref(false)
+const pairError = ref('')
+const isMobile = ref(typeof window !== 'undefined' ? window.innerWidth <= 768 : false)
 const engineId = ref(localStorage.getItem('mystdio_engine') || 'google')
 const apps = ref<AppItem[]>([])
 const snapshot = ref<SystemSnapshot | null>(null)
 const services = ref<ServiceStatus[]>([])
 const backendOnline = ref(false)
-const authRequired = ref(false)
 const refreshingServices = ref(false)
 
 const modalOpen = ref(false)
 const editingApp = ref<AppItem | null>(null)
 const toastText = ref('')
-const authModalOpen = ref(false)
-const adminPassInput = ref('')
-const authDialogRef = ref<HTMLDialogElement | null>(null)
-
-watch(authModalOpen, async (open) => {
-  await nextTick()
-  const dialog = authDialogRef.value
-  if (!dialog) return
-  if (open && !dialog.open) dialog.showModal()
-  else if (!open && dialog.open) dialog.close()
-})
-
 const dashRef = ref<InstanceType<typeof PageDashboard> | null>(null)
 const launchRef = ref<InstanceType<typeof PageLaunchpad> | null>(null)
 
@@ -68,11 +75,19 @@ function showToast(msg: string) {
   toastTimer = window.setTimeout(() => (toastText.value = ''), 2400)
 }
 
-function goPage(page: number) {
-  const target = Math.max(0, Math.min(1, page))
+function goPage(page: number, push = true) {
+  const target = Math.max(0, Math.min(pages.length - 1, page))
+  const route = pages[target]
+  if (!route) return
   currentPage.value = target
+  visited.value.add(target)
+  if (push && location.pathname !== route.path) history.pushState(null, '', route.path)
+  if (isMobile.value) window.scrollTo({ top: 0, behavior: 'instant' })
 }
 
+function onPopState() {
+  goPage(pageFromLocation(), false)
+}
 async function refreshApps() {
   apps.value = await listApps()
 }
@@ -121,11 +136,7 @@ function openEditModal(app: AppItem) {
 
 function handleApiError(err: unknown) {
   const e = err as Error & { status?: number }
-  if (e?.status === 401) {
-    authModalOpen.value = true
-    showToast('请输入管理员密码以保存更改')
-    return
-  }
+  if (e?.status === 401) return
   showToast(e?.message || '操作失败')
 }
 
@@ -166,7 +177,7 @@ async function handleTogglePin(app: AppItem) {
     const updated = await toggleAppPin(app.id, !app.pinned)
     const idx = apps.value.findIndex((a) => a.id === app.id)
     if (idx !== -1) apps.value[idx] = updated
-    showToast(updated.pinned ? `已将「${app.title}」固定到左侧 Dock` : `已取消固定「${app.title}」`)
+    showToast(updated.pinned ? `已将「${app.title}」固定到 Dock` : `已取消固定「${app.title}」`)
   } catch (err) {
     handleApiError(err)
   }
@@ -182,16 +193,14 @@ async function handleClearRecent(app: AppItem) {
   }
 }
 
-function saveAdminPass() {
-  setAdminPassword(adminPassInput.value.trim())
-  authModalOpen.value = false
-  showToast('已保存管理员密码，请重新提交操作')
+function handleResize() {
+  isMobile.value = window.innerWidth <= 768
 }
 
-// Smooth full-page wheel flipping that respects inner scrollable containers
+// Smooth full-page wheel flipping on desktop only (mobile uses natural native scroll)
 let wheelLock = false
 function handleWheel(e: WheelEvent) {
-  if (modalOpen.value || authModalOpen.value) return
+  if (isMobile.value || modalOpen.value || !sessionReady.value || currentPage.value > 1) return
   if (Math.abs(e.deltaY) < 28) return
 
   let el = e.target as HTMLElement | null
@@ -219,23 +228,20 @@ function handleWheel(e: WheelEvent) {
 }
 
 function handleKeydown(e: KeyboardEvent) {
-  if (modalOpen.value || authModalOpen.value) return
+  if (modalOpen.value || !sessionReady.value) return
   const tag = (e.target as HTMLElement)?.tagName
   const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
 
-  if (e.altKey && e.key === '1') {
+  if (e.altKey && /^[1-4]$/.test(e.key)) {
     e.preventDefault()
-    goPage(0)
-  } else if (e.altKey && e.key === '2') {
-    e.preventDefault()
-    goPage(1)
-  } else if (!inInput && e.key === 'PageDown') {
+    goPage(Number(e.key) - 1)
+  } else if (currentPage.value < 2 && !inInput && e.key === 'PageDown') {
     e.preventDefault()
     goPage(1)
-  } else if (!inInput && e.key === 'PageUp') {
+  } else if (currentPage.value < 2 && !inInput && e.key === 'PageUp') {
     e.preventDefault()
     goPage(0)
-  } else if (!inInput && e.key === '/') {
+  } else if (currentPage.value < 2 && !inInput && e.key === '/') {
     e.preventDefault()
     if (currentPage.value === 0) dashRef.value?.focusSearch()
     else launchRef.value?.focusSearch()
@@ -245,34 +251,112 @@ function handleKeydown(e: KeyboardEvent) {
 let metricsTimer: number | null = null
 let serviceTimer: number | null = null
 
-onMounted(async () => {
-  window.addEventListener('wheel', handleWheel, { passive: true })
-  window.addEventListener('keydown', handleKeydown)
+function clearTimers() {
+  if (metricsTimer !== null) window.clearInterval(metricsTimer)
+  if (serviceTimer !== null) window.clearInterval(serviceTimer)
+  metricsTimer = serviceTimer = null
+}
 
+function loseSession() {
+  if (loginNeeded.value) return
+  sessionReady.value = false
+  loginNeeded.value = true
+  auth.value = null
+  pairError.value = ''
+  modalOpen.value = false
+  apps.value = []
+  snapshot.value = null
+  services.value = []
+  clearTimers()
+  void jsonCall<AuthState>('/api/auth/me').then((state) => {
+    if (loginNeeded.value) auth.value = state
+  }).catch(() => {})
+}
+
+async function startSession() {
+  clearTimers()
+  offline.value = false
   const health = await checkBackendHealth()
   backendOnline.value = health.online
-  authRequired.value = health.authEnabled
-  adminPassInput.value = getAdminPassword()
-
-  await refreshApps()
-  await refreshMetrics()
-  await refreshServices()
-
+  if (health.online) {
+    try {
+      auth.value = await jsonCall<AuthState>('/api/auth/me')
+    } catch {
+      sessionReady.value = false
+      offline.value = true
+      return
+    }
+    loginNeeded.value = auth.value.authEnabled && !auth.value.authenticated
+    if (loginNeeded.value) return
+  } else if (!import.meta.env.DEV) {
+    sessionReady.value = false
+    offline.value = true
+    return
+  }
+  pairError.value = ''
+  sessionReady.value = true
+  try {
+    await refreshApps()
+    if (!sessionReady.value) return
+    await Promise.all([refreshMetrics(), refreshServices()])
+  } catch (err) {
+    handleApiError(err)
+  }
+  if (!sessionReady.value) return
   metricsTimer = window.setInterval(refreshMetrics, 2500)
   serviceTimer = window.setInterval(refreshServices, 30000)
-})
+}
 
+async function logout() {
+  try {
+    await jsonCall('/api/auth/logout', 'POST')
+    loseSession()
+  } catch (err) {
+    handleApiError(err)
+  }
+}
+
+onMounted(async () => {
+  try { localStorage.removeItem('mystdio_deck_admin_pass') } catch { /* Storage may be disabled. */ }
+  const url = new URL(location.href)
+  const pairing = url.searchParams.get('pair')
+  if (url.searchParams.has('pair')) {
+    url.searchParams.delete('pair')
+    history.replaceState(history.state, '', url.pathname + url.search + url.hash)
+  }
+  handleResize()
+  window.addEventListener('resize', handleResize)
+  window.addEventListener('wheel', handleWheel, { passive: true })
+  window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('popstate', onPopState)
+  window.addEventListener('mystdio:device-required', loseSession)
+  if (pairing) {
+    try {
+      await jsonCall('/api/auth/device-login', 'POST', { pairingToken: pairing })
+    } catch (err) {
+      pairError.value = (err as Error).message
+    }
+  }
+  await startSession()
+})
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', handleResize)
   window.removeEventListener('wheel', handleWheel)
   window.removeEventListener('keydown', handleKeydown)
-  if (metricsTimer) clearInterval(metricsTimer)
-  if (serviceTimer) clearInterval(serviceTimer)
+  window.removeEventListener('popstate', onPopState)
+  window.removeEventListener('mystdio:device-required', loseSession)
+  clearTimers()
 })
 </script>
 
 <template>
-  <div class="app-shell">
-    <!-- Persistent Left Floating Dock -->
+  <DeviceLoginGate v-if="loginNeeded && !offline" :needs-bootstrap="Boolean(auth?.needsBootstrap)" :pair-error="pairError" @authenticated="startSession" />
+  <main v-else-if="!sessionReady" class="starting">
+    <p role="status">{{ offline ? '暂时无法连接 Deck' : '正在连接 Deck…' }}</p>
+    <button v-if="offline" type="button" @click="startSession">重新连接</button>
+  </main>
+  <div v-else class="app-shell" :class="{ mobile: isMobile, 'theme-paper': currentPage === 2 }">
+    <!-- Persistent Left Floating Dock (Desktop) + Bottom Tab Bar & Drawer (Mobile) -->
     <LeftDock
       :apps="apps"
       :current-page="currentPage"
@@ -283,72 +367,39 @@ onBeforeUnmount(() => {
       @add-app="openAddModal"
     />
 
-    <!-- Right-side Vertical Page Indicator -->
-    <nav class="page-dots" aria-label="页面切换">
-      <button
-        class="page-dot-btn"
-        :class="{ active: currentPage === 0 }"
-        title="第一页：控制面板"
-        @click="goPage(0)"
-      >
-        <span class="dot-label">控制面板</span>
-        <span class="dot-pill" />
-      </button>
-      <button
-        class="page-dot-btn"
-        :class="{ active: currentPage === 1 }"
-        title="第二页：网页图标"
-        @click="goPage(1)"
-      >
-        <span class="dot-label">网页图标</span>
+    <nav class="page-dots" :class="{ 'theme-paper': currentPage === 2 }" aria-label="页面切换">
+      <button v-for="(page, index) in pages" :key="page.path" type="button"
+        class="page-dot-btn" :class="{ active: currentPage === index }" :aria-label="page.title"
+        :aria-current="currentPage === index ? 'page' : undefined" @click="goPage(index)">
+        <span class="dot-label">{{ page.title }}</span>
         <span class="dot-pill" />
       </button>
     </nav>
 
-    <!-- Optional Admin Lock Button -->
-    <button
-      v-if="authRequired"
-      class="admin-btn"
-      title="设置管理员密码"
-      @click="authModalOpen = true"
-    >
-      <Lock :size="15" />
-    </button>
-
-    <!-- Full-screen Vertical Two-Page Deck -->
     <main class="pager-viewport">
-      <div
-        class="pager-track"
-        :style="{ transform: `translate3d(0, -${currentPage * 100}vh, 0)` }"
-      >
-        <PageDashboard
-          ref="dashRef"
-          :apps="apps"
-          :engine-id="engineId"
-          :snapshot="snapshot"
-          :services="services"
-          :backend-online="backendOnline"
-          :refreshing-services="refreshingServices"
-          @update:engine-id="updateEngine"
-          @open-app="handleOpenApp"
-          @go-launchpad="goPage(1)"
-          @refresh-services="refreshServices"
-        />
-
-        <PageLaunchpad
-          ref="launchRef"
-          :apps="apps"
-          :engine-id="engineId"
-          @update:engine-id="updateEngine"
-          @open-app="handleOpenApp"
-          @add-app="openAddModal"
-          @edit-app="openEditModal"
-          @toggle-pin="handleTogglePin"
-          @go-dashboard="goPage(0)"
-        />
+      <div class="pager-track" :style="isMobile ? undefined : { transform: `translate3d(0, -${currentPage * 100}dvh, 0)` }">
+        <section v-show="!isMobile || currentPage === 0" class="pager-page" :inert="currentPage !== 0" :aria-hidden="currentPage !== 0">
+          <PageDashboard
+            ref="dashRef" :apps="apps" :engine-id="engineId" :snapshot="snapshot"
+            :services="services" :backend-online="backendOnline" @update:engine-id="updateEngine"
+            @open-app="handleOpenApp" @go-launchpad="goPage(1)" @auth-required="loseSession"
+          />
+        </section>
+        <section v-show="!isMobile || currentPage === 1" class="pager-page" :inert="currentPage !== 1" :aria-hidden="currentPage !== 1">
+          <PageLaunchpad
+            ref="launchRef" :apps="apps" :engine-id="engineId" @update:engine-id="updateEngine"
+            @open-app="handleOpenApp" @add-app="openAddModal" @edit-app="openEditModal"
+            @toggle-pin="handleTogglePin" @go-dashboard="goPage(0)"
+          />
+        </section>
+        <section v-show="!isMobile || currentPage === 2" class="pager-page workspace-scroll knowledge-page" :inert="currentPage !== 2" :aria-hidden="currentPage !== 2">
+          <PageSynmensis v-if="visited.has(2)" :active="currentPage === 2" :backend-online="backendOnline" :mobile="isMobile" />
+        </section>
+        <section v-show="!isMobile || currentPage === 3" class="pager-page workspace-scroll" :inert="currentPage !== 3" :aria-hidden="currentPage !== 3">
+          <PageSettings v-if="currentPage === 3" :device="auth?.device ?? null" @logout="logout" />
+        </section>
       </div>
     </main>
-
     <!-- Add / Edit App Modal -->
     <AppModal
       :open="modalOpen"
@@ -359,34 +410,9 @@ onBeforeUnmount(() => {
       @delete="handleDeleteApp"
     />
 
-    <!-- Native Admin Password Modal -->
-    <dialog
-      ref="authDialogRef"
-      class="native-modal auth-dialog"
-      closedby="any"
-      aria-labelledby="auth-modal-title"
-      @close="authModalOpen = false"
-    >
-      <div class="auth-card glass-card">
-        <h1 id="auth-modal-title">管理员密码</h1>
-        <p>服务端已启用 <code>ADMIN_PASSWORD</code> 保护，输入后即可增删改应用。</p>
-        <input
-          v-model="adminPassInput"
-          type="password"
-          autofocus
-          placeholder="输入管理员密码…"
-          @keydown.enter="saveAdminPass"
-        />
-        <div class="auth-actions">
-          <button type="button" class="auth-cancel" @click="authModalOpen = false">取消</button>
-          <button type="button" class="auth-ok" @click="saveAdminPass">确定</button>
-        </div>
-      </div>
-    </dialog>
-
     <!-- Toast -->
     <Transition name="toast">
-      <div v-if="toastText" class="toast-banner">{{ toastText }}</div>
+      <div v-if="toastText" class="toast-banner" :class="{ 'theme-paper': currentPage === 2 }">{{ toastText }}</div>
     </Transition>
   </div>
 </template>
@@ -395,19 +421,30 @@ onBeforeUnmount(() => {
 .app-shell {
   position: relative;
   width: 100%;
-  height: 100vh;
+  height: 100dvh;
   overflow: hidden;
+}
+
+.app-shell.mobile {
+  height: auto;
+  min-height: 100dvh;
+  overflow: visible;
 }
 
 .pager-viewport {
   width: 100%;
-  height: 100vh;
+  height: 100%;
   overflow: hidden;
+}
+
+.app-shell.mobile .pager-viewport {
+  height: auto;
+  overflow: visible;
 }
 
 .pager-track {
   width: 100%;
-  height: 200vh;
+  height: 400dvh;
   transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
@@ -418,9 +455,18 @@ onBeforeUnmount(() => {
   }
 }
 
+.pager-page { height: 100dvh; }
+.workspace-scroll { overflow-y: auto; overscroll-behavior: contain; }
+.app-shell.mobile .pager-track, .app-shell.mobile .pager-page { height: auto; }
+.app-shell.mobile .workspace-scroll { overflow: visible; }
+.app-shell.mobile .knowledge-page { height: 100dvh; }
+.app-shell.mobile.theme-paper .pager-track { will-change: auto; }
+.starting { display: grid; min-height: 100dvh; place-content: center; gap: 16px; text-align: center; }
+.starting button { padding: 8px 16px; border: 1px solid #334155; border-radius: 8px; }
+
 .page-dots {
   position: fixed;
-  right: 18px;
+  right: 14px;
   top: 50%;
   transform: translateY(-50%);
   z-index: 35;
@@ -428,6 +474,12 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: flex-end;
   gap: 12px;
+}
+
+@media (max-width: 768px) {
+  .page-dots {
+    display: none;
+  }
 }
 
 .page-dot-btn {
@@ -444,7 +496,7 @@ onBeforeUnmount(() => {
   transform: translateX(4px);
   transition: all 0.18s ease;
   pointer-events: none;
-  background: rgba(15, 23, 42, 0.9);
+  background: rgba(13, 19, 34, 0.94);
   padding: 3px 8px;
   border-radius: 7px;
   border: 1px solid rgba(148, 163, 184, 0.16);
@@ -469,78 +521,6 @@ onBeforeUnmount(() => {
   box-shadow: 0 0 12px rgba(99, 102, 241, 0.65);
 }
 
-.admin-btn {
-  position: fixed;
-  right: 18px;
-  bottom: 18px;
-  z-index: 35;
-  width: 36px;
-  height: 36px;
-  border-radius: 11px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-  background: rgba(15, 23, 42, 0.8);
-  border: 1px solid rgba(148, 163, 184, 0.2);
-}
-
-.auth-dialog {
-  max-width: 360px;
-}
-
-.auth-card {
-  width: 100%;
-  padding: 20px;
-  background: rgba(13, 19, 34, 0.97);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.auth-card h1 {
-  font-size: 16px;
-  font-weight: 700;
-}
-
-.auth-card p {
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.5;
-}
-
-.auth-card input {
-  height: 38px;
-  padding: 0 12px;
-  border-radius: 10px;
-  background: rgba(8, 13, 24, 0.8);
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  color: var(--text-primary);
-}
-
-.auth-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.auth-cancel {
-  padding: 7px 14px;
-  border-radius: 9px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  background: rgba(148, 163, 184, 0.12);
-}
-
-.auth-ok {
-  padding: 7px 16px;
-  border-radius: 9px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: #ffffff;
-  background: linear-gradient(135deg, #6366f1, #4f46e5);
-}
-
 .toast-banner {
   position: fixed;
   bottom: 24px;
@@ -552,9 +532,15 @@ onBeforeUnmount(() => {
   font-size: 13px;
   font-weight: 500;
   color: #f8fafc;
-  background: rgba(15, 23, 42, 0.95);
-  border: 1px solid rgba(129, 140, 248, 0.42);
+  background: rgba(13, 19, 34, 0.96);
+  border: 1px solid rgba(129, 140, 248, 0.45);
   box-shadow: 0 12px 30px rgba(2, 6, 23, 0.65);
+}
+
+@media (max-width: 768px) {
+  .toast-banner {
+    bottom: 84px;
+  }
 }
 
 .toast-enter-active,

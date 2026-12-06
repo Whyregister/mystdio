@@ -54,6 +54,17 @@ func NewClient(timeout time.Duration) *http.Client {
 	return newClient(timeout, allowPrivate, net.DefaultResolver)
 }
 
+// NewPrivateClient permits LAN targets for an operator-configured service
+// while still blocking metadata addresses and other disallowed targets.
+func NewPrivateClient(timeout time.Duration) *http.Client {
+	return newClient(timeout, true, net.DefaultResolver)
+}
+
+// NewPublicClient always blocks private targets, regardless of ALLOW_PRIVATE_TARGETS.
+func NewPublicClient(timeout time.Duration) *http.Client {
+	return newClient(timeout, false, net.DefaultResolver)
+}
+
 type resolver interface {
 	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
 }
@@ -158,5 +169,39 @@ func allowedIP(ip netip.Addr, allowPrivate bool) bool {
 			return false
 		}
 	}
-	return allowPrivate || (!ip.IsPrivate() && !ip.IsLoopback())
+	return allowPrivate || IsPublicIP(ip)
+}
+
+// IsPublicIP also excludes shared carrier and other non-public address space.
+func IsPublicIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
+	}
+	for _, prefix := range publicOnlyBlocked {
+		if prefix.Contains(ip) {
+			return false
+		}
+	}
+	for _, prefix := range alwaysBlocked {
+		if prefix.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+var publicOnlyBlocked = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
 }

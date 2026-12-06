@@ -86,6 +86,47 @@ export interface TranslateResult {
   webUrl: string
 }
 
+export interface SsqDraw {
+  code: string
+  date: string
+  red: string[]
+  blue: string
+  announcementUrl?: string
+  stale: boolean
+}
+
+export interface AfflatusList {
+  items: string[]
+  mode: 'forgejo' | 'local'
+  repo?: string
+  branch?: string
+}
+
+export interface AfflatusDocument {
+  path: string
+  sha: string
+  content: string
+}
+
+export interface TodoDocument {
+  content: string
+  sha: string
+  mode: 'forgejo' | 'local'
+  repo?: string
+  branch?: string
+  path: string
+  updatedAt: number
+}
+
+export interface TodoOperation {
+  op: 'add' | 'toggle' | 'delete'
+  section?: string
+  text?: string
+  lineIndex?: number
+  rawLine?: string
+  completed?: boolean
+}
+
 export interface SearchEngine {
   id: string
   name: string

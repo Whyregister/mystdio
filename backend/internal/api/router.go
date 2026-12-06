@@ -1,14 +1,14 @@
 package api
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
+	"context"
 	"database/sql"
 	"errors"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,116 +18,219 @@ import (
 	"mystdio-deck/internal/db"
 	"mystdio-deck/internal/icons"
 	"mystdio-deck/internal/monitor"
+	"mystdio-deck/internal/synmensis"
 	"mystdio-deck/internal/targethttp"
+	"mystdio-deck/internal/todo"
 	"mystdio-deck/internal/translate"
 )
 
 type Server struct {
-	store       *db.Store
-	collector   *monitor.Collector
-	services    *monitor.Services
-	icons       *icons.Manager
-	translate   *translate.Service
-	staticDir   string
-	iconDir     string
-	authEnabled bool
-	adminHash   [sha256.Size]byte
+	store             *db.Store
+	collector         *monitor.Collector
+	services          *monitor.Services
+	icons             *icons.Manager
+	translate         *translate.Service
+	todo              *todo.Service
+	afflatus          *todo.AfflatusService
+	ssq               *ssqService
+	staticDir         string
+	iconDir           string
+	auth              authConfig
+	proxy             proxyTrust
+	oauthMetadataHTTP *http.Client
+	knowledge         *synmensis.Engine
+	initErr           error
 }
 
-func NewServer(store *db.Store, collector *monitor.Collector, iconMgr *icons.Manager, transSvc *translate.Service, staticDir, iconDir string) *Server {
-	password := strings.TrimSpace(os.Getenv("ADMIN_PASSWORD"))
-	return &Server{
-		store:       store,
-		collector:   collector,
-		services:    monitor.NewServices(),
-		icons:       iconMgr,
-		translate:   transSvc,
-		staticDir:   staticDir,
-		iconDir:     iconDir,
-		authEnabled: password != "",
-		adminHash:   sha256.Sum256([]byte(password)),
+func NewServer(store *db.Store, collector *monitor.Collector, iconMgr *icons.Manager, transSvc *translate.Service, staticDir, iconDir string, todoSvc *todo.Service, afflatus *todo.AfflatusService, repositories ...synmensis.RepoStore) *Server {
+	server := &Server{
+		store:             store,
+		collector:         collector,
+		services:          monitor.NewServices(),
+		icons:             iconMgr,
+		translate:         transSvc,
+		todo:              todoSvc,
+		afflatus:          afflatus,
+		ssq:               newSsqService(),
+		oauthMetadataHTTP: newOAuthMetadataHTTP(),
+		staticDir:         staticDir,
+		iconDir:           iconDir,
+	}
+	server.auth, server.initErr = newAuth(store)
+	if store == nil || server.initErr != nil {
+		return server
+	}
+	var repo synmensis.RepoStore
+	if len(repositories) > 0 {
+		repo = repositories[0]
+	} else {
+		repo, server.initErr = synmensis.ConfiguredStore(filepath.Dir(iconDir))
+	}
+	if server.initErr == nil {
+		server.knowledge, server.initErr = synmensis.NewEngine(repo, store)
+		if server.initErr == nil {
+			if server.todo == nil {
+				server.todo = todo.NewRepoService(server.knowledge)
+			}
+			if server.afflatus == nil {
+				server.afflatus = todo.NewRepoAfflatusService(server.knowledge)
+			}
+		}
+	}
+	return server
+}
+
+func (s *Server) InitError() error { return s.initErr }
+
+func (s *Server) StartIndex(ctx context.Context) {
+	if s.knowledge != nil {
+		go s.knowledge.RunSync(ctx)
 	}
 }
 
 func (s *Server) Router() *gin.Engine {
-	r := gin.Default()
-	// Rate limits use the connection IP, so untrusted forwarding headers cannot change it.
-	if err := r.SetTrustedProxies(nil); err != nil {
-		panic(err)
+	r := gin.New()
+	r.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
+		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "服务内部错误"})
+	}))
+	if err := s.proxy.configure(r); err != nil {
+		panic("invalid TRUSTED_PROXIES configuration")
 	}
-	r.Use(corsMiddleware())
+	r.Use(s.proxy.corsMiddleware())
+	r.GET("/api/health", s.health)
+	r.GET("/api/gpt/openapi.json", s.gptOpenAPI)
+	r.GET("/api/auth/me", s.me)
+	r.POST("/api/auth/bootstrap", s.bootstrapAvailable, rateLimit(5), s.bootstrap)
+	r.POST("/api/auth/device-login", rateLimit(10), s.deviceLogin)
+	r.POST("/api/auth/logout", s.logout)
+	s.mountRemoteMCP(r)
 
-	r.GET("/uploads/icons/:filename", s.serveIcon)
-	r.HEAD("/uploads/icons/:filename", s.serveIcon)
+	gpt := r.Group("/api/gpt", rateLimit(60), s.requireGPTAuth())
+	gpt.GET("/index", s.gptIndex)
+	gpt.GET("/search", func(c *gin.Context) { s.search(c, true) })
+	gpt.GET("/doc", s.gptDoc)
+	gpt.POST("/inbox", s.gptInbox)
 
-	apiGroup := r.Group("/api")
+	r.GET("/uploads/icons/:filename", s.requireDevice(), s.serveIcon)
+	r.HEAD("/uploads/icons/:filename", s.requireDevice(), s.serveIcon)
+
+	apiGroup := r.Group("/api", s.requireDevice())
 	{
-		apiGroup.GET("/health", func(c *gin.Context) {
-			c.JSON(http.StatusOK, gin.H{"status": "ok", "authEnabled": s.authEnabled})
-		})
+		knowledge := apiGroup.Group("/synmensis")
+		knowledge.GET("/tree", s.webTree)
+		knowledge.GET("/search", func(c *gin.Context) { s.search(c, false) })
+		knowledge.POST("/sync", rateLimit(10), func(c *gin.Context) { s.syncIndex(c, false) })
+		knowledge.Match([]string{"GET", "POST", "PUT", "DELETE"}, "/doc", s.webDoc)
+		knowledge.GET("/reviews", s.listReviews)
+		knowledge.GET("/reviews/detail", s.reviewDetail)
+		knowledge.POST("/reviews/decide", s.decideReview)
+		knowledge.POST("/quick-note", s.quickNote)
+
+		settings := apiGroup.Group("/settings")
+		settings.GET("/status", s.settingsStatus)
+		settings.POST("/unlock", rateLimit(5), s.unlockSettings)
+		settings.POST("/lock", s.lockSettings)
+		admin := settings.Group("", s.requireSettingsAdmin())
+		admin.GET("/devices", s.listDevices)
+		admin.POST("/devices", s.createDevice)
+		admin.DELETE("/devices/:id", s.revokeDevice)
+		admin.GET("/oauth-tokens", s.listOAuthTokens)
+		admin.DELETE("/oauth-tokens/:id", s.revokeOAuthToken)
+		admin.GET("/policy", s.getPolicy)
+		admin.PUT("/policy", s.savePolicy)
+		admin.GET("/index-status", s.indexStatus)
+		admin.POST("/index-rebuild", rateLimit(5), func(c *gin.Context) { s.syncIndex(c, true) })
 
 		// Apps CRUD + Dock recents
 		apiGroup.GET("/apps", s.listApps)
-		apiGroup.POST("/apps", s.requireAdmin(), s.createApp)
-		apiGroup.PUT("/apps/:id", s.requireAdmin(), s.updateApp)
-		apiGroup.DELETE("/apps/:id", s.requireAdmin(), s.deleteApp)
+		apiGroup.POST("/apps", s.createApp)
+		apiGroup.PUT("/apps/:id", s.updateApp)
+		apiGroup.DELETE("/apps/:id", s.deleteApp)
 		apiGroup.POST("/apps/:id/open", rateLimit(120), s.recordOpen)
-		apiGroup.POST("/apps/:id/pin", s.requireAdmin(), s.togglePin)
+		apiGroup.POST("/apps/:id/pin", s.togglePin)
 		apiGroup.POST("/apps/:id/clear-recent", s.clearRecent)
 
 		// Server monitor & service status check
 		apiGroup.GET("/monitor/system", s.systemMetrics)
 		apiGroup.GET("/monitor/services", rateLimit(60), s.serviceStatus)
+		apiGroup.GET("/lottery/ssq/latest", s.latestSsqDraw)
 
 		// 4-tier icon endpoints
-		apiGroup.POST("/icons/fetch", rateLimit(20), s.requireAdmin(), s.fetchIcon)
+		apiGroup.POST("/icons/fetch", rateLimit(20), s.fetchIcon)
 		apiGroup.GET("/icons/search", s.searchIcons)
-		apiGroup.POST("/icons/cache", rateLimit(20), s.requireAdmin(), s.cacheLibraryIcon)
-		apiGroup.POST("/icons/upload", rateLimit(20), s.requireAdmin(), s.uploadIcon)
+		apiGroup.POST("/icons/cache", rateLimit(20), s.cacheLibraryIcon)
+		apiGroup.POST("/icons/upload", rateLimit(20), s.uploadIcon)
 
 		// Youdao Translate widget endpoint
 		apiGroup.POST("/translate", rateLimit(30), s.handleTranslate)
+
+		apiGroup.GET("/todo", s.getTodo)
+		apiGroup.POST("/todo/ops", rateLimit(60), s.applyTodoOps)
+		apiGroup.PUT("/todo", rateLimit(60), s.saveTodo)
+
+		apiGroup.GET("/afflatus", rateLimit(60), s.listAfflatus)
+		apiGroup.GET("/afflatus/file", rateLimit(60), s.readAfflatus)
+		apiGroup.POST("/afflatus/file", rateLimit(60), s.writeAfflatus)
+		apiGroup.PUT("/afflatus/file", rateLimit(60), s.writeAfflatus)
+		apiGroup.DELETE("/afflatus/file", rateLimit(60), s.deleteAfflatus)
 	}
 
 	// Serve built Vue SPA if present
-	if s.staticDir != "" {
-		if _, err := os.Stat(filepath.Join(s.staticDir, "index.html")); err == nil {
-			r.Static("/assets", filepath.Join(s.staticDir, "assets"))
-			r.NoRoute(func(c *gin.Context) {
-				if c.Request.URL.Path == "/uploads/icons" || strings.HasPrefix(c.Request.URL.Path, "/uploads/icons/") {
-					c.Status(http.StatusNotFound)
-					return
-				}
-				if strings.HasPrefix(c.Request.URL.Path, "/api/") {
-					c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
-					return
-				}
-				filePath := filepath.Join(s.staticDir, filepath.Clean(c.Request.URL.Path))
-				if info, err := os.Stat(filePath); err == nil && !info.IsDir() {
-					c.File(filePath)
-					return
-				}
-				c.File(filepath.Join(s.staticDir, "index.html"))
-			})
-		}
+	if s.staticDir == "" {
+		return r
 	}
+	staticRoot, err := filepath.Abs(s.staticDir)
+	if err != nil {
+		return r
+	}
+	staticRoot, err = filepath.EvalSymlinks(staticRoot)
+	if err != nil {
+		return r
+	}
+	indexPath := resolveStaticFile(staticRoot, "index.html")
+	if indexPath == "" {
+		return r
+	}
+	r.Static("/assets", filepath.Join(s.staticDir, "assets"))
+	r.NoRoute(func(c *gin.Context) {
+		if c.Request.URL.Path == "/uploads/icons" || strings.HasPrefix(c.Request.URL.Path, "/uploads/icons/") {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+			return
+		}
+		name := strings.TrimPrefix(path.Clean("/"+c.Request.URL.Path), "/")
+		if filePath := resolveStaticFile(staticRoot, name); filePath != "" {
+			c.File(filePath)
+			return
+		}
+		c.Header("Cache-Control", "no-cache")
+		c.File(indexPath)
+	})
 
 	return r
 }
 
-func (s *Server) requireAdmin() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if !s.authEnabled {
-			c.Next()
-			return
-		}
-		token := sha256.Sum256([]byte(strings.TrimSpace(c.GetHeader("X-Admin-Password"))))
-		if subtle.ConstantTimeCompare(token[:], s.adminHash[:]) != 1 {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "需要管理员密码才能编辑"})
-			return
-		}
-		c.Next()
+func resolveStaticFile(root, name string) string {
+	localName, err := filepath.Localize(name)
+	if err != nil {
+		return ""
 	}
+	resolved, err := filepath.EvalSymlinks(filepath.Join(root, localName))
+	if err != nil {
+		return ""
+	}
+	// A deployed symlink can point outside the SPA directory.
+	relative, err := filepath.Rel(root, resolved)
+	if err != nil || !filepath.IsLocal(relative) {
+		return ""
+	}
+	if info, err := os.Stat(resolved); err == nil && info.Mode().IsRegular() {
+		return resolved
+	}
+	return ""
 }
 
 func (s *Server) listApps(c *gin.Context) {
@@ -360,6 +463,9 @@ func (s *Server) uploadIcon(c *gin.Context) {
 }
 
 func (s *Server) serveIcon(c *gin.Context) {
+	if enabled, _, _ := s.authState(c.Request.Context()); enabled {
+		c.Header("Cache-Control", "private, no-store")
+	}
 	icons.ServeFile(c.Writer, c.Request, s.iconDir, c.Param("filename"))
 }
 
@@ -379,17 +485,4 @@ func (s *Server) handleTranslate(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, res)
-}
-
-func corsMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Header("Access-Control-Allow-Origin", "*")
-		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Header("Access-Control-Allow-Headers", "Content-Type, X-Admin-Password")
-		if c.Request.Method == http.MethodOptions {
-			c.AbortWithStatus(http.StatusNoContent)
-			return
-		}
-		c.Next()
-	}
 }

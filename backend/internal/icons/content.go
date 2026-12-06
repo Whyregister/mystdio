@@ -74,7 +74,9 @@ func ServeFile(w http.ResponseWriter, r *http.Request, dir, name string) {
 		return
 	}
 	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+	}
 	http.ServeContent(w, r, name, info.ModTime(), bytes.NewReader(data))
 }
 

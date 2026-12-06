@@ -106,8 +106,40 @@ CREATE TABLE IF NOT EXISTS settings (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS device_keys (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	key_hash TEXT NOT NULL UNIQUE,
+	key_prefix TEXT NOT NULL,
+	user_agent TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	last_used_at INTEGER NOT NULL DEFAULT 0,
+	revoked_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS device_pairings (
+	token_hash TEXT PRIMARY KEY,
+	device_id TEXT NOT NULL REFERENCES device_keys(id),
+	expires_at INTEGER NOT NULL,
+	used_at INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS synmensis_docs (
+	path TEXT PRIMARY KEY,
+	dir TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL DEFAULT '',
+	tags TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT '',
+	sha TEXT NOT NULL DEFAULT '',
+	size INTEGER NOT NULL DEFAULT 0,
+	body TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL DEFAULT '',
+	indexed_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS synmensis_fts USING fts5(
+	path UNINDEXED, title, tags, body, tokenize='trigram'
+);
 `
-	_, err := s.DB.Exec(schema)
+	_, err := s.DB.Exec(schema + oauthSchema)
 	return err
 }
 

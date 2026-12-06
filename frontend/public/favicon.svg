@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="base" x2="0" y2="1">
+      <stop stop-color="#0b1222"/>
+      <stop offset="1" stop-color="#111c33"/>
+    </linearGradient>
+    <linearGradient id="deck" x1="10" y1="46" x2="54" y2="24" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6366f1"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+    <linearGradient id="lower" x1="10" y1="51" x2="54" y2="39" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6366f1"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="15" y1="20" x2="42" y2="13" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#818cf8"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="62" height="62" rx="14" fill="url(#base)"/>
+  <path d="M1.5 15A13.5 13.5 0 0 1 15 1.5H49A13.5 13.5 0 0 1 62.5 15"
+    fill="none" stroke="#33456a"/>
+
+  <path d="M10 40L32 50 54 40V45L32 55 10 45Z" fill="url(#lower)" fill-opacity=".8"/>
+  <path d="M10 35L32 25 54 35 32 45Z" fill="url(#deck)"/>
+  <path d="M16 20H22L27 13 33 20 40 11" fill="none" stroke="url(#spark)"
+    stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="51" cy="14" r="3.25" fill="#10b981"/>
+</svg>
