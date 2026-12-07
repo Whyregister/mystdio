@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChevronLeft, MoreHorizontal, PanelLeft, RefreshCw, Search } from 'lucide-vue-next'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { PanelLeft, RefreshCw, Search } from 'lucide-vue-next'
 import { fetchJson } from '../api/client'
 import { jsonCall, repoURL, type FileDoc, type SearchItem, type TreeItem } from '../api/synmensis'
 import SynmensisBrowser from './SynmensisBrowser.vue'
@@ -8,21 +8,27 @@ import SynmensisReviews from './SynmensisReviews.vue'
 import TodoWidget from './TodoWidget.vue'
 import type { EditorFontStyle } from './editor/types'
 
+export type KnowledgeMobileAction = 'directory' | 'reviews' | 'todo' | 'quick-note' | 'search'
+export type KnowledgeMobileNavState = { view: number; directoryOpen: boolean; searchOpen: boolean }
+
 const props = defineProps<{ active: boolean; backendOnline: boolean; mobile: boolean }>()
+const emit = defineEmits<{ 'mobile-nav-state': [state: KnowledgeMobileNavState] }>()
 const views = ['浏览', '速记', '审批', '待办']
 const view = ref(0)
 const browser = ref<InstanceType<typeof SynmensisBrowser> | null>(null)
 const directoryOpen = ref(true)
-const directoryButton = ref<HTMLButtonElement>()
 const documentState = ref({ path: '', status: '' })
-const more = ref(false)
+const searchOpen = ref(false)
+const mobileSearchPanel = ref<HTMLElement | null>(null)
+const mobileSearchInput = ref<HTMLInputElement | null>(null)
+const mobileOverlayOpen = computed(() => props.mobile &&
+  ((view.value === 0 && directoryOpen.value && props.backendOnline) || searchOpen.value))
 const fontKey = 'mystdio_synmensis_font'
 const font = ref<EditorFontStyle>(localStorage.getItem(fontKey) === 'serif' ? 'serif' : 'sans')
 watch(font, (value) => localStorage.setItem(fontKey, value))
-watch(() => props.mobile, (mobile) => { directoryOpen.value = !mobile || !documentState.value.path })
-watch(directoryOpen, (open) => {
-  if (!open && props.mobile && view.value === 0) void nextTick(() => directoryButton.value?.focus({ preventScroll: true }))
-})
+watch([view, directoryOpen, searchOpen], ([view, directoryOpen, searchOpen]) => {
+  emit('mobile-nav-state', { view, directoryOpen, searchOpen })
+}, { immediate: true })
 const items = ref<TreeItem[]>([])
 const query = ref('')
 const results = ref<SearchItem[]>([])
@@ -76,17 +82,61 @@ watch(query, (value) => {
   searchRequest?.abort()
   results.value = []
   searchError.value = ''
-  showResults.value = Boolean(value.trim())
-  searching.value = showResults.value
-  if (showResults.value) searchTimer = window.setTimeout(search, 230)
+  const hasQuery = Boolean(value.trim())
+  showResults.value = hasQuery && (!props.mobile || searchOpen.value)
+  searching.value = hasQuery
+  if (hasQuery) searchTimer = window.setTimeout(search, 230)
 })
 
-async function open(path: string) {
+function closeMobileSearch() {
+  const focused = document.activeElement
+  if (focused instanceof HTMLElement && mobileSearchPanel.value?.contains(focused)) focused.blur()
+  searchOpen.value = false
   showResults.value = false
-  more.value = false
+}
+
+function dismissMobileSearch() {
+  closeMobileSearch()
+  document.getElementById('knowledge-mobile-search')?.focus({ preventScroll: true })
+}
+
+function onMobileSearchKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && props.active && searchOpen.value) dismissMobileSearch()
+}
+
+function handleMobileNavAction(action: KnowledgeMobileAction) {
+  if (action === 'search') {
+    if (searchOpen.value) {
+      dismissMobileSearch()
+    } else {
+      directoryOpen.value = false
+      searchOpen.value = true
+      showResults.value = Boolean(query.value.trim())
+      void nextTick(() => mobileSearchInput.value?.focus({ preventScroll: true }))
+    }
+    return
+  }
+
+  closeMobileSearch()
+  if (action === 'directory') {
+    directoryOpen.value = view.value !== 0 || !directoryOpen.value
+    view.value = 0
+    return
+  }
+
+  directoryOpen.value = false
+  selectView({ reviews: 2, todo: 3, 'quick-note': 1 }[action])
+}
+
+async function open(path: string) {
+  closeMobileSearch()
   view.value = 0
+  if (props.mobile) directoryOpen.value = false
   await nextTick()
+  if (props.mobile) window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
   await browser.value?.open(path)
+  await nextTick()
+  if (props.mobile) window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
 }
 
 async function synchronize() {
@@ -137,21 +187,36 @@ function closeSearch(event: KeyboardEvent) {
 function selectView(index: number) {
   view.value = index
   showResults.value = false
-  more.value = false
 }
 
-onMounted(() => { if (props.backendOnline) void refreshTree() })
-watch(() => props.active, (active) => { if (active && props.backendOnline) void refreshTree() })
-onBeforeUnmount(() => { window.clearTimeout(searchTimer); searchRequest?.abort() })
+onMounted(() => {
+  if (props.backendOnline) void refreshTree()
+  window.addEventListener('keydown', onMobileSearchKeydown)
+})
+watch(() => props.active, (active) => {
+  if (!active) closeMobileSearch()
+  else if (props.backendOnline) void refreshTree()
+})
+watch(() => props.mobile, (mobile) => {
+  if (!mobile) closeMobileSearch()
+  directoryOpen.value = !mobile || !documentState.value.path
+})
+onBeforeUnmount(() => {
+  window.clearTimeout(searchTimer)
+  searchRequest?.abort()
+  window.removeEventListener('keydown', onMobileSearchKeydown)
+})
+
+defineExpose({ handleMobileNavAction })
 </script>
 
 <template>
   <div class="workspace-page synmensis-page theme-paper" :data-font="font">
-    <header class="knowledge-toolbar" :inert="mobile && view === 0 && directoryOpen && backendOnline">
-      <button v-if="view === 0 && backendOnline" ref="directoryButton" type="button" class="directory-toggle"
+    <header class="knowledge-toolbar" :inert="mobileOverlayOpen">
+      <button v-if="!mobile && view === 0 && backendOnline" type="button" class="directory-toggle"
         :aria-expanded="directoryOpen" aria-controls="synmensis-directory" aria-label="目录"
         @click="directoryOpen = !directoryOpen">
-        <ChevronLeft v-if="mobile" :size="17" /><PanelLeft v-else :size="17" /><span v-if="mobile">目录</span>
+        <PanelLeft :size="17" />
       </button>
       <nav class="knowledge-path" aria-label="文档路径" :title="view === 0 ? documentState.path : views[view]">
         <template v-if="view === 0 && documentState.path">
@@ -160,7 +225,7 @@ onBeforeUnmount(() => { window.clearTimeout(searchTimer); searchRequest?.abort()
         </template>
         <template v-else>{{ view === 0 ? '知识库' : views[view] }}</template>
       </nav>
-      <div class="knowledge-controls" :class="{ 'menu-open': more }" @keydown.esc="mobile && (more = false)">
+      <div v-if="!mobile" class="knowledge-controls">
         <nav class="knowledge-views" aria-label="知识库视图">
           <button v-for="(label, index) in views" :key="label" type="button"
             :aria-pressed="view === index" @click="selectView(index)">{{ label }}</button>
@@ -193,18 +258,20 @@ onBeforeUnmount(() => { window.clearTimeout(searchTimer); searchRequest?.abort()
         role="status" :title="documentState.status" :data-status="documentState.status">
         <i aria-hidden="true" /><span>{{ documentState.status }}</span>
       </div>
-      <button v-if="mobile" type="button" class="knowledge-more" aria-label="知识库选项" :aria-expanded="more" @click="more = !more">
-        <MoreHorizontal :size="18" />
+      <button v-if="mobile" type="button" class="sync-button mobile-sync" aria-label="同步知识库"
+        :title="syncing ? '同步中…' : '同步知识库'" :aria-busy="syncing"
+        :disabled="syncing || !backendOnline" @click="synchronize">
+        <RefreshCw :size="16" aria-hidden="true" />
       </button>
     </header>
 
     <p v-if="message" class="deck-notice page-message" role="status">{{ message }}</p>
     <p v-if="!backendOnline" class="page-message">连接 Deck 后即可使用知识库。</p>
     <template v-else>
-      <SynmensisBrowser v-show="view === 0" ref="browser" v-model:directory-open="directoryOpen"
-        :active="active && view === 0" :items="items" :tree-loading="treeLoading" :font-style="font" :mobile="mobile"
+      <SynmensisBrowser v-show="view === 0" ref="browser" v-model:directory-open="directoryOpen" :inert="mobile && searchOpen"
+        :active="active && view === 0 && !searchOpen" :items="items" :tree-loading="treeLoading" :font-style="font" :mobile="mobile"
         @changed="refreshTree" @document-state="documentState = $event" />
-      <div v-if="view !== 0" class="paper-subview" data-scrollable="true">
+      <div v-if="view !== 0" class="paper-subview" :inert="mobileOverlayOpen" data-scrollable="true">
       <form v-if="view === 1" class="quick-form" @submit.prevent="saveNote">
         <h2>闪念速记</h2>
         <label>标题（可选）<input v-model="note.title" maxlength="200" /></label>
@@ -220,6 +287,28 @@ onBeforeUnmount(() => { window.clearTimeout(searchTimer); searchRequest?.abort()
       <TodoWidget v-if="view === 3" :backend-online="backendOnline" />
       </div>
     </template>
+
+    <section v-if="mobile && searchOpen" ref="mobileSearchPanel" class="mobile-search-panel" role="dialog" aria-label="搜索知识库">
+      <div class="mobile-search-bar">
+        <label class="search-field">
+          <Search :size="16" aria-hidden="true" />
+          <input ref="mobileSearchInput" v-model="query" type="search" placeholder="搜索知识库" aria-label="搜索知识库"
+            :disabled="!backendOnline" />
+        </label>
+        <button type="button" @click="dismissMobileSearch">关闭</button>
+      </div>
+      <div class="mobile-search-results" role="region" aria-label="搜索结果" data-scrollable="true">
+        <p v-if="!backendOnline" class="muted">连接 Deck 后即可搜索知识库。</p>
+        <template v-else-if="showResults">
+          <p v-if="searching" role="status">搜索中…</p>
+          <p v-else-if="searchError" role="alert">{{ searchError }}</p>
+          <p v-else-if="!results.length">没有匹配文档</p>
+          <button v-for="item in results" :key="item.path" type="button" class="search-result" @click="open(item.path)">
+            <strong>{{ item.title }}</strong><small>{{ item.path }}</small><span>{{ item.snippet }}</span>
+          </button>
+        </template>
+      </div>
+    </section>
   </div>
 </template>
 
@@ -245,14 +334,14 @@ onBeforeUnmount(() => { window.clearTimeout(searchTimer); searchRequest?.abort()
 .knowledge-toolbar .knowledge-views button[aria-pressed=true],
 .knowledge-toolbar .paper-font-picker button[aria-pressed=true] { background: var(--paper-canvas); box-shadow: 0 1px 3px var(--paper-shadow-color); }
 .knowledge-search { position: relative; flex: 1 1 100px; min-width: 0; max-width: 290px; margin-inline-start: auto; }
-.knowledge-search > .search-field { display: flex; align-items: center; position: relative; color: var(--paper-muted); }
-.knowledge-search > label svg { position: absolute; left: 10px; pointer-events: none; }
-.knowledge-search .search-field input { padding-inline-start: 31px; border-radius: 999px; }
+.workspace-page label.search-field { display: flex; align-items: center; position: relative; color: var(--paper-muted); }
+.search-field svg { position: absolute; left: 10px; pointer-events: none; }
+.workspace-page .search-field input { padding-inline-start: 31px; border-radius: 999px; }
 .search-results {
   position: absolute; z-index: 7; inset-inline-end: 0; width: max(100%, min(320px, 58vw));
   top: calc(100% + 7px); max-height: min(60dvh, 500px); overflow: auto; box-shadow: var(--paper-shadow);
 }
-.search-result { display: grid !important; justify-items: start; text-align: left; width: 100%; margin-top: 7px; overflow-wrap: anywhere; }
+.search-result { display: grid !important; justify-items: start; text-align: left; width: 100%; min-width: 0; margin-top: 7px; overflow-wrap: anywhere; }
 .search-result small { color: var(--paper-blue); }
 .search-result > span { color: var(--paper-muted); }
 .sync-button, .document-status { flex: none; white-space: nowrap; }
@@ -262,7 +351,7 @@ onBeforeUnmount(() => { window.clearTimeout(searchTimer); searchRequest?.abort()
 .document-status[data-status="编辑中"] i, .document-status[data-status="保存中"] i { background: var(--paper-yellow); }
 .document-status[data-status="冲突"] i { background: var(--paper-red); }
 .page-message { margin: 8px 24px; align-self: start; }
-.paper-subview { min-height: 0; overflow: auto; padding: 28px clamp(20px, 5vw, 70px) 48px; }
+.paper-subview { min-height: 0; max-width: 100%; overflow: hidden auto; padding: 28px clamp(20px, 5vw, 70px) 48px; }
 .quick-form { display: grid; gap: 14px; max-width: 740px; margin-inline: auto; }
 .quick-form h2 { font-size: 1.35rem; }
 .quick-form textarea { line-height: 1.75; }
@@ -272,23 +361,24 @@ onBeforeUnmount(() => { window.clearTimeout(searchTimer); searchRequest?.abort()
   .knowledge-toolbar .knowledge-views button, .knowledge-toolbar .paper-font-picker button { padding-inline: 6px; }
 }
 @media (max-width: 768px) {
-  .synmensis-page { padding: 0; }
+  .synmensis-page { padding: 0; width: 100%; max-width: 100%; overflow: hidden; }
   .knowledge-toolbar { min-height: calc(46px + env(safe-area-inset-top)); padding: calc(3px + env(safe-area-inset-top)) 10px 3px; gap: 5px; }
-  .knowledge-toolbar .directory-toggle { flex: none; padding-inline: 0 5px; gap: 2px; }
   .knowledge-path { flex: 1 1 auto; text-align: center; }
   .knowledge-toolbar .paper-font-picker button { min-height: 32px; padding: 3px 6px; font-size: 12px; }
   .document-status { position: relative; padding: 4px 2px; }
   .document-status span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .knowledge-toolbar .knowledge-more { flex: none; padding-inline: 4px; }
-  .knowledge-controls {
-    display: none; position: absolute; z-index: 7; top: 100%; inset-inline: 0; padding: 10px 12px;
-    background: var(--paper-sidebar); border-bottom: 1px solid var(--paper-border); box-shadow: var(--paper-shadow);
-    flex-wrap: wrap;
+  .knowledge-toolbar .mobile-sync { justify-content: center; width: 36px; padding: 4px; }
+  .mobile-search-panel {
+    position: fixed; z-index: 44; inset: 0 0 var(--paper-nav-space) 0;
+    display: flex; flex-direction: column; width: 100%; max-width: 100%; overflow: hidden;
+    background: var(--paper-canvas); padding-top: env(safe-area-inset-top, 0px); font-family: var(--paper-sans);
   }
-  .knowledge-controls.menu-open { display: flex; }
-  .knowledge-views { flex: 1 0 100%; justify-content: center; }
-  .knowledge-search { max-width: none; }
-  .search-results { inset-inline: 0; width: min(82vw, 420px); }
+  .mobile-search-bar { display: flex; gap: 8px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--paper-border); }
+  .mobile-search-bar .search-field { flex: 1 1 auto; min-width: 0; }
+  .mobile-search-bar .search-field input { font-size: 16px; }
+  .mobile-search-bar button { flex: none; min-height: 44px; }
+  .mobile-search-results { flex: 1 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 12px 14px; }
+  .mobile-search-results .search-result { background: var(--paper-sidebar); padding: 10px; }
   .paper-subview { padding: 20px 15px calc(var(--paper-nav-space) + 25px); }
 }
 </style>

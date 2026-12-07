@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Editor, SerializerReady, defaultValueCtx, editorViewCtx, editorViewOptionsCtx, rootCtx, serializerCtx } from '@milkdown/kit/core'
 import { commonmark } from '@milkdown/kit/preset/commonmark'
-import { gfm } from '@milkdown/kit/preset/gfm'
+import { gfm, tableSchema } from '@milkdown/kit/preset/gfm'
 import { history } from '@milkdown/kit/plugin/history'
 import { cursor } from '@milkdown/kit/plugin/cursor'
 import { setBlockType, toggleMark } from '@milkdown/kit/prose/commands'
@@ -47,6 +47,15 @@ function publish(view: EditorView, previous: EditorState, serialize: (doc: Edito
 const documentHeader = document.createElement('div')
 documentHeader.className = 'paper-document-header'
 const isTitle = (state: EditorState) => state.doc.firstChild?.type.name === 'heading' && state.doc.firstChild.attrs.level === 1
+
+const scrollableTableSchema = tableSchema.extendSchema((previous) => (ctx) => ({
+  ...previous(ctx),
+  toDOM: () => [
+    'div',
+    { class: 'tableWrapper', tabindex: '0', role: 'region', 'aria-label': '表格' },
+    ['table', ['tbody', 0]],
+  ],
+}))
 
 const integration = $proseAsync(async (ctx) => {
   await ctx.wait(SerializerReady)
@@ -102,7 +111,7 @@ onMounted(async () => {
       editable: () => !props.readonly,
       attributes: () => ({ 'aria-label': 'Markdown 正文', 'aria-multiline': 'true', 'aria-readonly': String(Boolean(props.readonly)) }),
     })
-  }).use(commonmark).use(gfm).use(history).use(cursor).use(integration)
+  }).use(commonmark).use(gfm).use(scrollableTableSchema).use(history).use(cursor).use(integration)
   try {
     await instance.create()
     if (disposed) {

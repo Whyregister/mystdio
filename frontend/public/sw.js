@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'mystdio-shell-'
-const CACHE_NAME = CACHE_PREFIX + 'v1'
+const CACHE_NAME = CACHE_PREFIX + 'v2'
 const PUBLIC_FILES = ['/logo.png', '/logo-192.png', '/favicon.svg', '/manifest.webmanifest']
 const SPA_ROUTES = new Set(['/', '/launchpad', '/synmensis', '/settings'])
 const isBuiltAsset = (path) => /^\/assets\/[a-z0-9_.-]+\.(?:js|css|woff2)$/i.test(path)

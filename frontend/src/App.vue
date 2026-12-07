@@ -19,7 +19,7 @@ import PageDashboard from './components/PageDashboard.vue'
 import PageLaunchpad from './components/PageLaunchpad.vue'
 import AppModal from './components/AppModal.vue'
 import DeviceLoginGate from './components/DeviceLoginGate.vue'
-import PageSynmensis from './components/PageSynmensis.vue'
+import PageSynmensis, { type KnowledgeMobileAction, type KnowledgeMobileNavState } from './components/PageSynmensis.vue'
 import PageSettings from './components/PageSettings.vue'
 
 const pages = [
@@ -54,6 +54,12 @@ const editingApp = ref<AppItem | null>(null)
 const toastText = ref('')
 const dashRef = ref<InstanceType<typeof PageDashboard> | null>(null)
 const launchRef = ref<InstanceType<typeof PageLaunchpad> | null>(null)
+const synmensisRef = ref<InstanceType<typeof PageSynmensis> | null>(null)
+const synmensisNavState = ref<KnowledgeMobileNavState>({ view: 0, directoryOpen: true, searchOpen: false })
+
+function handleKbAction(action: KnowledgeMobileAction) {
+  synmensisRef.value?.handleMobileNavAction(action)
+}
 
 const existingGroups = computed(() => {
   const set = new Set<string>(['常用网站', '开发工具', '服务器', 'AI 工具'])
@@ -360,6 +366,8 @@ onBeforeUnmount(() => {
     <LeftDock
       :apps="apps"
       :current-page="currentPage"
+      :kb-nav-state="synmensisNavState"
+      @kb-action="handleKbAction"
       @navigate="goPage"
       @open-app="handleOpenApp"
       @toggle-pin="handleTogglePin"
@@ -393,7 +401,8 @@ onBeforeUnmount(() => {
           />
         </section>
         <section v-show="!isMobile || currentPage === 2" class="pager-page workspace-scroll knowledge-page" :inert="currentPage !== 2" :aria-hidden="currentPage !== 2">
-          <PageSynmensis v-if="visited.has(2)" :active="currentPage === 2" :backend-online="backendOnline" :mobile="isMobile" />
+          <PageSynmensis v-if="visited.has(2)" ref="synmensisRef" :active="currentPage === 2"
+            :backend-online="backendOnline" :mobile="isMobile" @mobile-nav-state="synmensisNavState = $event" />
         </section>
         <section v-show="!isMobile || currentPage === 3" class="pager-page workspace-scroll" :inert="currentPage !== 3" :aria-hidden="currentPage !== 3">
           <PageSettings v-if="currentPage === 3" :device="auth?.device ?? null" @logout="logout" />
@@ -459,7 +468,7 @@ onBeforeUnmount(() => {
 .workspace-scroll { overflow-y: auto; overscroll-behavior: contain; }
 .app-shell.mobile .pager-track, .app-shell.mobile .pager-page { height: auto; }
 .app-shell.mobile .workspace-scroll { overflow: visible; }
-.app-shell.mobile .knowledge-page { height: 100dvh; }
+.app-shell.mobile .knowledge-page { height: 100dvh; overflow: hidden; max-width: 100%; }
 .app-shell.mobile.theme-paper .pager-track { will-change: auto; }
 .starting { display: grid; min-height: 100dvh; place-content: center; gap: 16px; text-align: center; }
 .starting button { padding: 8px 16px; border: 1px solid #334155; border-radius: 8px; }

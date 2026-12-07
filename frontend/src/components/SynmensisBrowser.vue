@@ -85,7 +85,7 @@ function select(docToOpen: FileDoc) {
   const parts = docToOpen.path.split('/')
   for (let i = 1; i < parts.length; i++) expanded.value.add(parts.slice(0, i).join('/'))
   if (props.mobile) showTree.value = false
-  void nextTick(() => documentScroll.value?.scrollTo({ top: 0 }))
+  void nextTick(() => documentScroll.value?.scrollTo({ top: 0, left: 0 }))
 }
 
 function mayLeave() {
@@ -95,11 +95,14 @@ function mayLeave() {
 async function open(path: string) {
   if (path === doc.value?.path) {
     if (props.mobile) showTree.value = false
+    await nextTick()
+    documentScroll.value?.scrollTo({ left: 0 })
     return
   }
   if (!mayLeave()) return
   loading.value = true
   if (props.mobile) showTree.value = false
+  documentScroll.value?.scrollTo({ top: 0, left: 0 })
   message.value = ''
   try {
     select(await jsonCall<FileDoc>(repoURL('doc', { path })))
@@ -182,20 +185,7 @@ watch([autoSave, draft, busy, loading, conflict, message, () => props.active], (
 })
 
 function onKeydown(event: KeyboardEvent) {
-  if (props.mobile && showTree.value && directory.value) {
-    if (event.key === 'Escape') showTree.value = false
-    if (event.key === 'Tab') {
-      const controls = directory.value.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)')
-      const first = controls[0]
-      const last = controls[controls.length - 1]
-      const focused = window.document.activeElement
-      if (event.shiftKey ? focused === first || focused === directory.value : focused === last) {
-        event.preventDefault()
-        const target = event.shiftKey ? last : first
-        target?.focus()
-      }
-    }
-  }
+  if (props.mobile && showTree.value && event.key === 'Escape') showTree.value = false
   if (props.active && doc.value && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     event.preventDefault()
     void save()
@@ -212,6 +202,12 @@ function beforeUnload(event: BeforeUnloadEvent) {
 watch([showTree, () => props.mobile, () => props.active], ([open, mobile, active]) => {
   if (open && mobile && active) void nextTick(() => directory.value?.focus({ preventScroll: true }))
 }, { immediate: true })
+
+watch(showTree, (open) => {
+  if (!open && props.mobile && props.active && directory.value?.contains(document.activeElement)) {
+    void nextTick(() => document.getElementById('knowledge-mobile-directory')?.focus({ preventScroll: true }))
+  }
+})
 
 watch(() => props.active, (active) => {
   if (active) window.addEventListener('keydown', onKeydown)
@@ -295,7 +291,7 @@ defineExpose({ open })
     </Transition>
     <aside id="synmensis-directory" ref="directory" class="directory" data-scrollable="true"
       :inert="!showTree" :role="mobile ? 'dialog' : undefined"
-      :aria-modal="mobile && showTree ? true : undefined" aria-labelledby="synmensis-directory-title" tabindex="-1">
+      aria-labelledby="synmensis-directory-title" tabindex="-1">
       <div class="deck-row spread directory-head">
         <h2 id="synmensis-directory-title">目录</h2>
         <div class="deck-row">
@@ -373,7 +369,7 @@ defineExpose({ open })
 </template>
 
 <style scoped>
-.browser-layout { display: grid; grid-template-columns: 0 minmax(0, 1fr); min-height: 0; }
+.browser-layout { display: grid; grid-template-columns: 0 minmax(0, 1fr); min-width: 0; max-width: 100%; min-height: 0; overflow: hidden; }
 .browser-layout.show-tree { grid-template-columns: 240px minmax(0, 1fr); }
 .directory {
   overflow: auto; overscroll-behavior: contain; background: var(--paper-sidebar);
@@ -396,9 +392,16 @@ button.tree-row {
 .tree-row.selected { background: var(--paper-hover); }
 .create-file { display: grid; gap: 8px; margin: 0 4px 8px; }
 .create-file button { justify-self: start; }
-.document { position: relative; min-width: 0; min-height: 0; }
-.document-scroll { height: 100%; overflow-y: auto; overscroll-behavior: contain; scroll-padding-bottom: 100px; scrollbar-gutter: stable both-edges; }
-.document-sheet { width: min(100% - 66px, 740px); margin-inline: auto; padding: 42px 0 48px; }
+.document { position: relative; min-width: 0; max-width: 100%; min-height: 0; overflow: hidden; }
+.document-scroll {
+  height: 100%; max-width: 100%; overflow-x: hidden; overflow-y: auto;
+  overscroll-behavior: contain; overscroll-behavior-x: none;
+  scroll-padding-bottom: 100px; scrollbar-gutter: stable both-edges;
+}
+.document-sheet {
+  width: min(100% - 66px, 740px); min-width: 0; max-width: 100%;
+  margin-inline: auto; padding: 42px 0 48px; overflow-wrap: break-word;
+}
 .has-format-toolbar .document-sheet { padding-bottom: 108px; }
 .document-sheet > .deck-notice { margin-bottom: 16px; }
 .document-empty { padding: 15vh 0 25px; text-align: center; }
@@ -425,15 +428,15 @@ button.tree-row {
 @media (max-width: 768px) {
   .browser-layout, .browser-layout.show-tree { grid-template-columns: minmax(0, 1fr); }
   .directory {
-    position: fixed; z-index: 81; inset: 0 auto 0 0; width: 40vw; min-width: 152px; max-width: 240px;
-    padding: calc(10px + env(safe-area-inset-top)) 6px calc(24px + env(safe-area-inset-bottom));
+    position: fixed; z-index: 43; inset: 0 auto var(--paper-nav-space) 0; width: 40vw; min-width: 152px; max-width: 240px;
+    padding: calc(10px + env(safe-area-inset-top)) 6px 16px;
     transform: translateX(-100%); visibility: hidden; transition: transform .23s ease, visibility .23s;
     box-shadow: 8px 0 26px var(--paper-shadow-color);
   }
   .browser-layout:not(.show-tree) .directory { padding-inline: 6px; border-right: 1px solid var(--paper-border); }
   .show-tree .directory { transform: translateX(0); visibility: visible; }
   .directory-backdrop {
-    display: block; position: fixed; z-index: 80; inset: 0;
+    display: block; position: fixed; z-index: 42; inset: 0 0 var(--paper-nav-space) 0;
     border-radius: 0;
   }
   .directory-shade-enter-active, .directory-shade-leave-active { transition: opacity .23s ease; }
@@ -443,10 +446,10 @@ button.tree-row {
   button.tree-row { padding-inline-start: calc(5px + var(--tree-depth) * 8px); }
   .tree-row span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .document-scroll { scrollbar-gutter: auto; scroll-padding-bottom: calc(var(--paper-nav-space) + 60px); }
-  .document-sheet { width: auto; margin-inline: 20px; padding: 25px 0 calc(var(--paper-nav-space) + 20px); }
+  .document-sheet { width: auto; max-width: calc(100% - 40px); margin-inline: 20px; padding: 25px 0 calc(var(--paper-nav-space) + 20px); }
   .has-format-toolbar .document-sheet { padding-bottom: calc(var(--paper-nav-space) + 75px); }
   .format-toolbar {
-    position: fixed; z-index: 44; left: 0; right: 0; bottom: var(--paper-nav-space); transform: none;
+    position: fixed; z-index: 40; left: 0; right: 0; bottom: var(--paper-nav-space); transform: none;
     width: auto; border-width: 1px 0 0; border-radius: 0; box-shadow: none;
     padding: 4px 12px; justify-content: flex-start; gap: 2px;
   }

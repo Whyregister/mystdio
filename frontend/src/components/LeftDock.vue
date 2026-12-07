@@ -2,21 +2,28 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   BookOpen,
+  ClipboardCheck,
+  FolderTree,
   Settings,
   Clock,
   LayoutDashboard,
   LayoutGrid,
+  ListTodo,
+  PenLine,
   Pin,
   PinOff,
   Plus,
+  Search,
   X,
 } from 'lucide-vue-next'
 import type { AppItem } from '../types'
+import type { KnowledgeMobileAction, KnowledgeMobileNavState } from './PageSynmensis.vue'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
   apps: AppItem[]
   currentPage: number
+  kbNavState?: KnowledgeMobileNavState
 }>()
 
 const emit = defineEmits<{
@@ -25,6 +32,7 @@ const emit = defineEmits<{
   (e: 'toggle-pin', app: AppItem): void
   (e: 'clear-recent', app: AppItem): void
   (e: 'add-app'): void
+  (e: 'kb-action', action: KnowledgeMobileAction): void
 }>()
 
 const dockApps = computed(() => {
@@ -257,6 +265,41 @@ onBeforeUnmount(() => {
 
   <!-- Mobile Bottom Floating Navigation Bar (< 769px) -->
   <nav class="mobile-nav" :class="{ 'theme-paper': currentPage === 2 }" aria-label="移动端底部导航">
+    <template v-if="currentPage === 2">
+      <button id="knowledge-mobile-directory" type="button" class="mnav-btn" aria-label="目录"
+        aria-controls="synmensis-directory"
+        :aria-expanded="kbNavState?.view === 0 && kbNavState?.directoryOpen && !kbNavState?.searchOpen"
+        :class="{ active: kbNavState?.view === 0 && !kbNavState?.searchOpen }"
+        @click="mobileDrawerOpen = false; emit('kb-action', 'directory')">
+        <FolderTree :size="18" aria-hidden="true" /><span>目录</span>
+      </button>
+      <button type="button" class="mnav-btn" aria-label="审批"
+        :class="{ active: kbNavState?.view === 2 && !kbNavState?.searchOpen }"
+        @click="mobileDrawerOpen = false; emit('kb-action', 'reviews')">
+        <ClipboardCheck :size="18" aria-hidden="true" /><span>审批</span>
+      </button>
+      <button type="button" class="mnav-btn" aria-label="待办"
+        :class="{ active: kbNavState?.view === 3 && !kbNavState?.searchOpen }"
+        @click="mobileDrawerOpen = false; emit('kb-action', 'todo')">
+        <ListTodo :size="18" aria-hidden="true" /><span>待办</span>
+      </button>
+      <button type="button" class="mnav-btn" aria-label="速记"
+        :class="{ active: kbNavState?.view === 1 && !kbNavState?.searchOpen }"
+        @click="mobileDrawerOpen = false; emit('kb-action', 'quick-note')">
+        <PenLine :size="18" aria-hidden="true" /><span>速记</span>
+      </button>
+      <button id="knowledge-mobile-search" type="button" class="mnav-btn" aria-label="搜索"
+        :aria-expanded="Boolean(kbNavState?.searchOpen)"
+        :class="{ active: Boolean(kbNavState?.searchOpen) }"
+        @click="mobileDrawerOpen = false; emit('kb-action', 'search')">
+        <Search :size="18" aria-hidden="true" /><span>搜索</span>
+      </button>
+      <button type="button" class="mnav-btn" aria-label="返回控制面板"
+        @click="mobileDrawerOpen = false; emit('navigate', 0)">
+        <LayoutDashboard :size="18" aria-hidden="true" /><span>面板</span>
+      </button>
+    </template>
+    <template v-else>
     <button
       type="button"
       class="mnav-btn"
@@ -304,6 +347,7 @@ onBeforeUnmount(() => {
       <Plus :size="18" />
       <span>添加</span>
     </button>
+    </template>
   </nav>
 
   <!-- Mobile Recent Dock Bottom Sheet Drawer -->
@@ -561,6 +605,7 @@ onBeforeUnmount(() => {
 
   .mnav-btn {
     display: flex;
+    min-height: 44px;
     flex-direction: column;
     align-items: center;
     justify-content: center;

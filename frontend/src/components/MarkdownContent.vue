@@ -28,9 +28,15 @@ const html = computed(() => {
 .markdown-body :deep(p), .markdown-body :deep(ul), .markdown-body :deep(ol), .markdown-body :deep(pre), .markdown-body :deep(blockquote) { margin: .7em 0; }
 .markdown-body :deep(ul), .markdown-body :deep(ol) { padding-left: 1.5em; }
 .markdown-body :deep(a) { color: #7dd3fc; text-decoration: underline; }
-.markdown-body :deep(pre), .plain { white-space: pre-wrap; padding: .8em; background: #080f1c; border-radius: 8px; overflow: auto; }
-.markdown-body :deep(code) { background: #101c30; padding: .12em .3em; border-radius: 4px; }
-.markdown-body :deep(pre code) { background: none; padding: 0; }
+.markdown-body :deep(pre), .plain {
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; max-width: 100%;
+  padding: .8em; background: #080f1c; border-radius: 8px; overflow: auto;
+}
+.markdown-body :deep(code) { background: #101c30; padding: .12em .3em; border-radius: 4px; overflow-wrap: anywhere; }
+.markdown-body :deep(pre code) {
+  background: none; padding: 0;
+  white-space: inherit; overflow-wrap: inherit; word-break: inherit;
+}
 .markdown-body :deep(blockquote) { border-left: 3px solid #466283; padding: 0 .8em; color: var(--text-secondary); }
 .markdown-body :deep(table) { display: block; overflow-x: auto; border-collapse: collapse; }
 .markdown-body :deep(th), .markdown-body :deep(td) { border: 1px solid #34405a; padding: .4em .6em; }

@@ -107,7 +107,8 @@
 .theme-paper :is(.drawer-row, .drawer-close, .flyout-action) { background: var(--paper-hover); border-color: var(--paper-border); color: var(--paper-ink); }
 .theme-paper .flyout-action.danger:hover { background: var(--paper-red-bg); color: var(--paper-red); }
 
-.paper-editor { color: var(--paper-ink); min-width: 0; font: 16px/1.75 var(--paper-sans); }
+.paper-editor, .paper-rich, .paper-rich .ProseMirror { min-width: 0; max-width: 100%; overflow-wrap: break-word; }
+.paper-editor { color: var(--paper-ink); font: 16px/1.75 var(--paper-sans); }
 .paper-editor[data-font="serif"] { font-family: var(--paper-serif); }
 .paper-rich .ProseMirror { outline: none; min-height: 140px; }
 .paper-rich .ProseMirror[contenteditable="true"] { caret-color: var(--paper-ink); }
@@ -129,15 +130,22 @@
 .paper-rich .ProseMirror a, .synmensis-page .markdown-body a {
   color: var(--paper-blue); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
 }
+.paper-rich .ProseMirror :where(a, code) { overflow-wrap: anywhere; }
 .paper-rich .ProseMirror :is(pre, code),
 .synmensis-page .markdown-body :is(pre, code),
 .synmensis-page pre.markdown-body { background: var(--paper-sidebar); border-radius: 5px; }
 .paper-rich .ProseMirror code { font-size: .88em; font-family: ui-monospace, Consolas, monospace; padding: .13em .28em; }
-.paper-rich .ProseMirror pre { padding: 12px 15px; overflow-x: auto; white-space: pre; }
-.paper-rich .ProseMirror pre > code { padding: 0; background: none; }
+.paper-rich .ProseMirror pre {
+  padding: 12px 15px; max-width: 100%; overflow-x: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+}
+.paper-rich .ProseMirror pre > code {
+  padding: 0; background: none;
+  white-space: inherit; overflow-wrap: inherit; word-break: inherit;
+}
 .paper-rich .ProseMirror hr { border: 0; border-top: 1px solid var(--paper-border); margin-block: 1.35em; }
 .paper-rich .ProseMirror img { max-width: 100%; height: auto; }
-.paper-rich .ProseMirror .tableWrapper { max-width: 100%; overflow-x: auto; margin: 1em 0; }
+.paper-rich .ProseMirror .tableWrapper { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; margin: 1em 0; }
 .paper-rich .ProseMirror table { width: 100%; border-collapse: collapse; }
 .paper-rich .ProseMirror :is(td, th), .synmensis-page .markdown-body :is(td, th) {
   border: 1px solid var(--paper-border); padding: 4px 11px; min-width: 58px; vertical-align: top; text-align: start;
@@ -149,6 +157,7 @@
 .synmensis-page textarea.paper-source {
   display: block; min-height: 50dvh; field-sizing: content; resize: vertical;
   font: 16px/1.75 ui-monospace, Consolas, monospace; padding: 12px;
+  white-space: pre-wrap; overflow-wrap: break-word; max-width: 100%;
 }
 
 .synmensis-page .todo-card {
@@ -174,6 +183,7 @@
 .synmensis-page .todo-card .todo-render { max-height: unset; }
 
 @media (max-width: 768px) {
+  html:has(.app-shell.mobile.theme-paper) { overscroll-behavior-x: none; }
   .mobile-nav.theme-paper {
     inset-inline: 0; bottom: 0; height: var(--paper-nav-space); padding: 5px 9px calc(5px + env(safe-area-inset-bottom));
     border-width: 1px 0 0; border-radius: 0; box-shadow: none;

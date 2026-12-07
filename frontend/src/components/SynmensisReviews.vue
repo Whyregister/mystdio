@@ -113,6 +113,8 @@ onMounted(loadList)
 .proposal dt { color: var(--text-secondary); }
 .proposal dd { margin: 0; }
 .proposal dd :deep(p) { margin: 0; }
+.proposal details { min-width: 0; max-width: 100%; }
+.proposal details > .markdown-body { margin-top: 8px; }
 .proposal details summary { cursor: pointer; }
 .proposal .accept[aria-pressed=true] { color: var(--paper-green); background: var(--paper-green-bg); }
 .proposal .danger[aria-pressed=true] { color: var(--paper-red); background: var(--paper-red-bg); }
